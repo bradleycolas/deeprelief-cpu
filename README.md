@@ -99,7 +99,7 @@ On Windows, replace `python` with `py`.
 Images straight from a phone or camera work best for distances: their
 EXIF data gives the focal length, which makes the estimate more
 accurate. Screenshots and images sent through messaging applications
-usually lose it.
+usually lose it, and DeepRelief says so when it is missing.
 
 ## How it works
 
@@ -138,8 +138,10 @@ setting. Method, intervals and results that are not in our favor:
 | Known, as with EXIF | 11% | 98% |
 | Estimated from the image | 13% | 91% |
 
-Outdoor accuracy has not been measured on a data set. Expect larger
-errors, and do not trust distances beyond a few dozen meters.
+**Outdoors**, a small check on 11 parked vehicles gives a mean error of
+16% on the distance between their wheels, with a worst case of 48% at
+night. This is an order of magnitude, not a benchmark. Do not trust
+distances beyond a few dozen meters.
 
 **Shape of the depth map**, after the standard scale and shift alignment:
 δ1 = 0.945 with Small, 0.950 with Base.

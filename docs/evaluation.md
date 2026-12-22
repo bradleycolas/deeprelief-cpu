@@ -1,7 +1,7 @@
 # Evaluation
 
-The accuracy tables come from `tools/eval.py` and can be reproduced. The
-images were not used to choose any setting.
+The accuracy tables on NYU Depth V2 come from `tools/eval.py` and can be
+reproduced. The images were not used to choose any setting.
 
 ## Data and protocol
 
@@ -48,14 +48,35 @@ displays, compared with the sensor.
 
 What these figures do not say:
 
-- They cover indoor scenes only. Outdoor accuracy has not been measured on a
-  data set.
+- They cover indoor scenes only. See below for a small outdoor check.
 - They are averages over a whole image. A single measurement can be further
   off, especially near the edge of an object.
 - Very distant elements are underestimated: buildings on the horizon can come
   out at a few dozen meters.
 
-One field check, outdoors: the wheel of a van was read at 3.23 m by a phone
+### Outdoor check
+
+Eleven measurements of parked vehicles in 6 images: the distance between the
+front and rear wheel centers, compared with the wheelbase published for the
+model. Default settings.
+
+| Vehicles | Mean error | Median error | Under 25% error | Best | Worst |
+|---|---|---|---|---|---|
+| 11 | 16% | 14% | 10 of 11 | 2% | 48% |
+
+Limits of this check:
+
+- Eleven vehicles give an order of magnitude, not a benchmark.
+- The vehicle models were identified by eye and the wheel centers placed by
+  hand.
+- Ten of the eleven come from files without a focal length, the less
+  favorable case.
+- The worst case is a car at night, seen almost from behind.
+- It tests a length in the scene, not the distance to the camera.
+- The images show license plates and passers-by. They are not published, so
+  this check cannot be reproduced from the repository.
+
+Separately, the wheel of a van was read at 3.23 m by a phone
 measuring application and estimated at 4.1 m, 27% more. The phone was
 asking to move closer, so neither value is a reference.
 
