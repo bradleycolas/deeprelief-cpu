@@ -46,3 +46,11 @@ def test_consolidate_regions_flattens_noise_keeps_plane() -> None:
     assert np.abs(out - plane).mean() < np.abs(disp - plane).mean()
     # The overall slope is preserved (corner means stay ordered).
     assert out[:, -5:].mean() > out[:, :5].mean() + 0.2
+
+
+def test_consolidate_regions_ignores_unassigned_pixels() -> None:
+    from deeprelief.refine import consolidate_regions
+
+    disp = np.random.default_rng(1).random((60, 80)).astype(np.float32)
+    out = consolidate_regions(disp, np.zeros((60, 80), dtype=np.int32))
+    assert np.allclose(out, disp)

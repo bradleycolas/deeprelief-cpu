@@ -117,3 +117,26 @@ def test_hillshade_slope_vs_flat() -> None:
     out = depth_preview_relief(disp)
     assert out.shape == disp.shape
     assert out.dtype == np.uint8
+
+
+def test_portrait_keeps_the_central_subject_sharp() -> None:
+    """The nearest surface is the ground at the bottom, not the subject."""
+    rgb = (np.random.default_rng(0).random((90, 90, 3)) * 255).astype(np.uint8)
+    disp = np.full((90, 90), 0.1, dtype=np.float32)
+    disp[30:62, 30:62] = 0.6
+    disp[75:] = 1.0
+    out = portrait_blur(rgb, disp)
+    assert (out[35:55, 35:55] == rgb[35:55, 35:55]).all()
+    assert out[:20].std() < rgb[:20].std() / 2
+
+
+def test_colorize_meters_adds_a_legend_and_marks_sky() -> None:
+    from deeprelief.effects import colorize_meters
+
+    depth = np.linspace(1.0, 20.0, 160)[None, :].repeat(120, axis=0)
+    depth[:10] = np.inf
+    out = colorize_meters(depth)
+    assert out.shape[0] > 120 and out.shape[1] == 160
+    assert (out[:10] == 205).all()
+    red, blue = out[60, 5], out[60, 155]
+    assert red[0] > red[2] and blue[2] > blue[0]

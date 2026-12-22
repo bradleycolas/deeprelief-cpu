@@ -13,8 +13,8 @@ from pathlib import Path
 import numpy as np
 
 #: Cap for the preview renderer: beyond this the points are evenly subsampled.
-#: A preview is a thumbnail, not a measurement; 40k splats are plenty.
-PREVIEW_MAX_POINTS = 40_000
+#: A preview is a thumbnail, not a measurement; this only bounds memory.
+PREVIEW_MAX_POINTS = 400_000
 
 
 def save_ply(points: np.ndarray, colors: np.ndarray, path: str | Path) -> Path:
@@ -47,13 +47,14 @@ def render_preview(
 ) -> np.ndarray:
     """Render the point cloud to an RGB uint8 image from a 3/4 viewpoint.
 
+    ``points`` are in the camera frame (Y down, Z forward).
+
     Vectorized painter via a z-buffer minimum: the image is deterministic, so
     previews are comparable across runs. Points beyond PREVIEW_MAX_POINTS are
     evenly subsampled first.
 
-    Framing is robust on purpose: the cloud is centered on its median and the
-    camera distance is fit to the 99th-percentile radius, so a few far outliers
-    (background the infinity cut missed) cannot shrink the subject to a speck.
+    The virtual camera starts where the photo was taken and turns around the
+    median depth, so the subject fills the frame whatever lies far behind it.
     """
     img = np.full((height, width, 3), 17, dtype=np.uint8)
     pts = np.asarray(points, dtype=np.float64)
@@ -64,15 +65,11 @@ def render_preview(
         idx = np.linspace(0, len(pts) - 1, PREVIEW_MAX_POINTS).astype(np.int64)
         pts, col = pts[idx], col[idx]
 
-    center = np.median(pts, axis=0)
-    centered = pts - center
-    radius = float(np.percentile(np.linalg.norm(centered, axis=1), 99))
-    radius = max(radius, 1e-6)
-    half_fov = math.radians(30.0)
-    focal = (min(width, height) / 2.0) / math.tan(half_fov)
-    dist = radius / math.tan(half_fov) * 1.15
+    dist = max(float(np.median(pts[:, 2])), 1e-6)
+    centered = pts - np.array([0.0, 0.0, dist])
+    focal = (min(width, height) / 2.0) / math.tan(math.radians(33.0))
 
-    yaw, pitch = np.radians(-30.0), np.radians(-18.0)
+    yaw, pitch = np.radians(-22.0), np.radians(12.0)
     rot_y = np.array(
         [[np.cos(yaw), 0.0, np.sin(yaw)], [0.0, 1.0, 0.0], [-np.sin(yaw), 0.0, np.cos(yaw)]]
     )
@@ -84,19 +81,24 @@ def render_preview(
         ]
     )
     pr = centered @ (rot_x @ rot_y).T
-    depth_front = pr[:, 2] + dist
-    ok = depth_front > 1e-6
+    depth_front = pr[:, 2] + 1.1 * dist
+    ok = depth_front > 0.05 * dist
     pr, depth_front, col = pr[ok], depth_front[ok], col[ok]
     if len(pr) == 0:
         return img
     xp = (pr[:, 0] / depth_front * focal + width / 2.0).astype(np.int64)
-    yp = (-pr[:, 1] / depth_front * focal + height / 2.0).astype(np.int64)
-    inside = (xp >= 0) & (xp < width) & (yp >= 0) & (yp < height)
-    xp, yp, z, col = xp[inside], yp[inside], depth_front[inside], col[inside]
-    if len(z) == 0:
-        return img
+    yp = (pr[:, 1] / depth_front * focal + height / 2.0).astype(np.int64)
+    # Two-pixel splats, nearest point wins: no pinholes between samples.
     zbuf = np.full((height, width), np.inf, dtype=np.float64)
-    np.minimum.at(zbuf, (yp, xp), z)
-    visible = z <= zbuf[yp, xp] + 1e-9
-    img[yp[visible], xp[visible]] = col[visible]
+    for paint in (False, True):
+        for dy in (0, 1):
+            for dx in (0, 1):
+                x, y = xp + dx, yp + dy
+                inside = (x >= 0) & (x < width) & (y >= 0) & (y < height)
+                x, y, z = x[inside], y[inside], depth_front[inside]
+                if paint:
+                    front = z <= zbuf[y, x]
+                    img[y[front], x[front]] = col[inside][front]
+                else:
+                    np.minimum.at(zbuf, (y, x), z)
     return img

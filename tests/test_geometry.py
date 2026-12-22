@@ -121,3 +121,23 @@ def test_pointcloud_to_mesh_rejects_count_mismatch():
     k_valid = np.ones((4, 4), bool)
     with pytest.raises(ValueError):
         pointcloud_to_mesh(np.zeros((5, 3), np.float32), np.zeros((5, 3), np.uint8), 4, 4, k_valid)
+
+
+def test_occlusion_mask_cuts_steps_not_slopes():
+    from deeprelief.geometry import occlusion_mask
+
+    slope = np.exp(np.linspace(0, 6, 100))[None, :].repeat(20, axis=0)  # 6% per pixel, steady
+    assert not occlusion_mask(slope)[:, 2:-2].any()
+    step = np.full((20, 20), 2.0)
+    step[:, 10:] = 3.0
+    mask = occlusion_mask(step)
+    assert mask[:, 9:11].all() and not mask[:, :8].any() and not mask[:, 12:].any()
+
+
+def test_relief_depth_keeps_planes_flat():
+    """Inverse depth of a plane is linear in the image, and must stay linear."""
+    from deeprelief.geometry import disparity_to_relief_depth
+
+    disparity = np.linspace(0.0, 5.0, 200)[:, None].repeat(50, axis=1)
+    inverse = 1.0 / disparity_to_relief_depth(disparity)[10:-10, 0]
+    assert np.abs(np.diff(inverse, 2)).max() < 1e-4

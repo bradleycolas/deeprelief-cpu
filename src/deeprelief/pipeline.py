@@ -1,168 +1,223 @@
-"""One-call photo -> 3D pipeline, shared by the CLI and the web server.
+"""One image in, a :class:`Scene` out, shared by the command line and the server.
 
-Keeping the orchestration here (instead of duplicating it in main.py and
-server.py) means the CLI output and the web UI can never silently diverge.
+The networks run once, in :func:`analyze`. Everything else (maps, effects, 3D,
+measurements) derives from the resulting scene, so the outputs always agree.
 """
 
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
-from typing import TypedDict
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
+from deeprelief import effects, geometry
 from deeprelief.camera import CameraIntrinsics, default_intrinsics, intrinsics_from_exif
-from deeprelief.depth import DepthEstimator, default_model_path
+from deeprelief.depth import DepthEstimator
 from deeprelief.export import render_preview, save_glb, save_ply
-from deeprelief.geometry import (
-    depth_to_pointcloud,
-    discontinuity_mask,
-    disparity_to_visual_depth,
-    pointcloud_to_mesh,
-    smooth_depth,
-)
+from deeprelief.metric import FIT_RANGE_M, anchor_disparity
+from deeprelief.moge import DEFAULT_POWER, POWER_TOKENS, predict_isolated
+from deeprelief.paths import require_model
 
-#: Working resolution cap for meshing (long edge, pixels). The depth model runs
-#: at 518 regardless; this cap only bounds the bilateral filter's memory
-#: (25 windows x H x W float32) and the mesh size on multi-megapixel photos.
+#: Working resolution cap (long edge, pixels): bounds memory, time and mesh size.
 WORKING_LONG_EDGE = 768
 
-#: Pixels whose disparity falls below this fraction of the frame's max disparity
-#: are treated as "at infinity" (sky, far haze): they carry no usable 3D
-#: information, and keeping them would send the mesh background to infinity and
-#: shrink the subject to a speck. They are excluded from the cloud and the mesh.
-#: The depth map itself (used for scoring) is never altered.
+#: Without a metric map, pixels below this fraction of the maximum disparity are
+#: treated as sky and left out of the 3D view.
 INFINITY_DISPARITY_RATIO = 0.01
 
+DEPTH_MODELS = ("small", "base", "large")
 
-class PhotoResult(TypedDict):
-    ply: str
-    glb: str
-    preview: str
-    points: int
+
+@dataclass(frozen=True)
+class Options:
+    """How to analyze an image."""
+
+    model: str = "small"
+    quality: bool = False
+    ensemble: bool = False
+    tta: bool = False
+    distance: bool = False
+    power: str = DEFAULT_POWER
+
+    def __post_init__(self) -> None:
+        if self.model not in DEPTH_MODELS:
+            raise ValueError(f"unknown depth model: {self.model}")
+        if self.power not in POWER_TOKENS:
+            raise ValueError(f"unknown power: {self.power}")
+
+
+@dataclass(frozen=True)
+class Scene:
+    """Everything known about one image, at working resolution."""
+
+    rgb: np.ndarray
+    disparity: np.ndarray  # relative, larger = nearer
+    intrinsics: CameraIntrinsics
+    depth_m: np.ndarray | None  # meters, inf where nothing can be measured
+    source_size: tuple[int, int]  # (width, height) of the upright source image
     seconds: float
 
 
-def load_rgb(image_path: Path) -> tuple[np.ndarray, int, int]:
+@dataclass(frozen=True)
+class Geometry:
+    """Point cloud in the camera frame, plus the pixels it comes from."""
+
+    points: np.ndarray
+    colors: np.ndarray
+    valid: np.ndarray
+
+
+def load_rgb(image_path: str | Path) -> np.ndarray:
+    """Read an image upright: phones store the rotation in EXIF."""
     with Image.open(image_path) as img:
-        rgb = np.asarray(img.convert("RGB"))
-        w, h = img.size
-    return rgb, w, h
+        return np.asarray(ImageOps.exif_transpose(img).convert("RGB"))
 
 
 def fit_working_size(
     rgb: np.ndarray, intrinsics: CameraIntrinsics
 ) -> tuple[np.ndarray, CameraIntrinsics]:
-    """Downsample photo + intrinsics to the working cap, keeping pixels square."""
+    """Downsample image and intrinsics to the working cap, keeping pixels square."""
     h, w = rgb.shape[:2]
     scale = min(1.0, WORKING_LONG_EDGE / max(w, h))
     if scale >= 1.0:
         return rgb, intrinsics
-    new_w, new_h = round(w * scale), round(h * scale)
-    small = np.asarray(Image.fromarray(rgb).resize((new_w, new_h), Image.BILINEAR))
-    scaled = CameraIntrinsics(
+    size = (max(1, round(w * scale)), max(1, round(h * scale)))
+    small = np.asarray(Image.fromarray(rgb).resize(size, Image.LANCZOS))
+    return small, replace(
+        intrinsics,
         fx=intrinsics.fx * scale,
         fy=intrinsics.fy * scale,
         cx=intrinsics.cx * scale,
         cy=intrinsics.cy * scale,
-        source=intrinsics.source,
     )
-    return small, scaled
 
 
-def process_photo_arrays(
-    image_path: str | Path,
-    output_dir: str | Path | None = None,
-    estimator: DepthEstimator | None = None,
-    model_path: str | Path | None = None,
-    tta: bool = False,
-    ensemble: bool = False,
-    quality: bool = False,
-) -> tuple[PhotoResult, np.ndarray, np.ndarray]:
-    """Full pipeline, returning (result, points, colors).
+@lru_cache(maxsize=1)
+def _depth_estimator(path: Path) -> DepthEstimator:
+    return DepthEstimator(path)
 
-    Steps: load -> intrinsics (EXIF, else heuristic) -> depth (ONNX) ->
-    smooth -> discontinuity cut -> point cloud -> mesh -> PLY + GLB + preview.
-    The returned arrays let callers (e.g. the web server) reuse the geometry
-    without running inference twice.
 
-    If ``tta`` is True, test-time augmentation (horizontal flip averaging)
-    is applied for higher depth quality at ~2x inference cost.
+def relative_disparity(rgb: np.ndarray, options: Options) -> np.ndarray:
+    """Run the relative depth networks: larger = nearer, no unit."""
+    path = require_model(None, f"depth_anything_v2_{options.model}.onnx", options.model)
+    tta = options.tta
+    if options.ensemble:
+        from deeprelief.ensemble import EnsembleEstimator
 
-    If ``ensemble`` is True, the DA-V2 + MiDaS ensemble is used instead of
-    DA-V2 alone. This gives more robust depth at ~1.3x inference cost
-    (MiDaS tiny is fast).
-
-    If ``quality`` is True, the full quality chain runs: ensemble + TTA,
-    then MobileSAM region consolidation and TEED-barrier guided filtering
-    of the disparity (see deeprelief.refine.quality_refine). Much slower
-    (tens of seconds), visibly sharper object separation.
-    """
-    started = time.perf_counter()
-    src = Path(image_path)
-    if not src.is_file():
-        raise FileNotFoundError(f"photo not found: {src}")
-    outdir = Path(output_dir) if output_dir is not None else src.parent
-    outdir.mkdir(parents=True, exist_ok=True)
-
-    rgb_full, w, h = load_rgb(src)
-    intrinsics = intrinsics_from_exif(src) or default_intrinsics(w, h)
-    rgb, intrinsics = fit_working_size(rgb_full, intrinsics)
-
-    if ensemble or quality:
-        from .ensemble import EnsembleEstimator
-
-        ens = EnsembleEstimator(da_v2_path=model_path)
-        disparity = ens.predict(rgb, tta=tta or quality).depth
+        disparity = EnsembleEstimator(da_v2_path=path).predict(rgb, tta=tta).depth
     else:
-        estimator = estimator or DepthEstimator(model_path or default_model_path())
-        disparity = estimator.predict(rgb, tta=tta).depth
-    if quality:
-        from .refine import quality_refine
+        disparity = _depth_estimator(path).predict(rgb, tta=tta).depth
+    if options.quality:
+        from deeprelief.refine import quality_refine
 
         disparity = quality_refine(rgb, disparity)
-    # Use perceptually-normalized depth for 3D so it matches the B&W visualization.
-    # Raw 1/disparity has huge dynamic range that flattens visible layers.
-    depth = disparity_to_visual_depth(disparity)
-
-    smoothed = smooth_depth(depth)
-    dmax = float(disparity.max())
-    finite_inf = np.isfinite(smoothed) & (smoothed > 0)
-    not_sky = disparity > INFINITY_DISPARITY_RATIO * dmax if dmax > 0 else finite_inf
-    valid = finite_inf & not_sky & ~discontinuity_mask(smoothed)
-    hh, ww = smoothed.shape
-    points, colors = depth_to_pointcloud(smoothed, intrinsics, rgb, valid)
-    mesh = pointcloud_to_mesh(points, colors, ww, hh, valid)
-
-    stem = src.stem
-    ply_path = save_ply(points, colors, outdir / f"{stem}.ply")
-    glb_path = save_glb(mesh, outdir / f"{stem}.glb")
-    preview_path = outdir / f"{stem}-preview.png"
-    Image.fromarray(render_preview(points, colors)).save(preview_path)
-
-    result: PhotoResult = {
-        "ply": str(ply_path),
-        "glb": str(glb_path),
-        "preview": str(preview_path),
-        "points": int(len(points)),
-        "seconds": time.perf_counter() - started,
-    }
-    return result, points, colors
+    return disparity
 
 
-def process_photo(
-    image_path: str | Path,
-    output_dir: str | Path | None = None,
-    estimator: DepthEstimator | None = None,
-    model_path: str | Path | None = None,
-    tta: bool = False,
-    ensemble: bool = False,
-    quality: bool = False,
-) -> PhotoResult:
-    """Run the full pipeline on one photo; see :func:`process_photo_arrays`."""
-    result, _, _ = process_photo_arrays(
-        image_path, output_dir, estimator, model_path, tta, ensemble, quality
+def analyze(image_path: str | Path, options: Options | None = None) -> Scene:
+    """Run the selected networks on one image."""
+    options = options or Options()
+    started = time.perf_counter()
+    source = Path(image_path)
+    if not source.is_file():
+        raise FileNotFoundError(f"image not found: {source}")
+    full = load_rgb(source)
+    height, width = full.shape[:2]
+    camera = intrinsics_from_exif(source)
+    rgb, intrinsics = fit_working_size(full, camera or default_intrinsics(width, height))
+
+    metric = None
+    if options.distance:
+        # First, in its own process: the two networks never share memory.
+        metric = predict_isolated(
+            rgb, POWER_TOKENS[options.power], intrinsics.fx if camera else None
+        )
+        if camera is None:
+            h, w = rgb.shape[:2]
+            intrinsics = replace(
+                default_intrinsics(w, h, metric.fov_x_deg),
+                source=f"estimated-fov-{metric.fov_x_deg:.0f}",
+            )
+    disparity = relative_disparity(rgb, options)
+    depth_m = anchor_disparity(disparity, metric.depth) if metric else None
+    return Scene(
+        rgb=rgb,
+        disparity=disparity,
+        intrinsics=intrinsics,
+        depth_m=depth_m,
+        source_size=(width, height),
+        seconds=time.perf_counter() - started,
     )
-    return result
+
+
+def build_geometry(scene: Scene) -> Geometry:
+    """Back-project a scene. True proportions when the scene is in meters."""
+    if scene.depth_m is not None:
+        depth = scene.depth_m
+        valid = np.isfinite(depth) & (depth <= FIT_RANGE_M[1])
+    else:
+        depth = geometry.disparity_to_relief_depth(scene.disparity)
+        valid = scene.disparity > INFINITY_DISPARITY_RATIO * float(scene.disparity.max())
+    valid = valid & ~geometry.occlusion_mask(depth)
+    points, colors = geometry.depth_to_pointcloud(depth, scene.intrinsics, scene.rgb, valid)
+    return Geometry(points, colors, valid)
+
+
+def save_depth_map(scene: Scene, path: Path) -> Path:
+    Image.fromarray(effects.depth_preview_gray(scene.disparity)).save(path)
+    return path
+
+
+def save_color_map(scene: Scene, path: Path) -> Path:
+    """Color heat map of depth; graduated in meters when the scene has them."""
+    if scene.depth_m is not None:
+        image = effects.colorize_meters(scene.depth_m)
+    else:
+        image = effects.colorize_depth(scene.disparity)
+    Image.fromarray(image).save(path)
+    return path
+
+
+def save_3d_files(scene: Scene, shape: Geometry, stem: Path) -> tuple[Path, Path]:
+    """Write ``.ply`` and ``.glb`` in meters. Requires a scene with distances."""
+    if scene.depth_m is None:
+        raise ValueError("3D files need distances: a relative map has no true proportions")
+    height, width = shape.valid.shape
+    points = geometry.to_y_up(shape.points)
+    mesh = geometry.pointcloud_to_mesh(points, shape.colors, width, height, shape.valid)
+    return (
+        save_ply(points, shape.colors, stem.with_name(stem.name + ".ply")),
+        save_glb(mesh, stem.with_name(stem.name + ".glb")),
+    )
+
+
+def save_3d_preview(shape: Geometry, path: Path) -> Path:
+    Image.fromarray(render_preview(shape.points, shape.colors)).save(path)
+    return path
+
+
+#: Photo effects by name: file suffix.
+EFFECTS = {
+    "portrait": "_portrait.png",
+    "fog": "_fog.png",
+    "tilt-shift": "_tiltshift.png",
+    "parallax": "_3d.gif",
+}
+
+
+def save_effect(scene: Scene, name: str, stem: Path) -> Path:
+    path = stem.with_name(stem.name + EFFECTS[name])
+    if name == "parallax":
+        effects.parallax_gif(scene.rgb, scene.disparity, str(path))
+        return path
+    if name == "tilt-shift":
+        image = effects.tilt_shift(scene.rgb)
+    else:
+        render = {"portrait": effects.portrait_blur, "fog": effects.depth_fog}[name]
+        image = render(scene.rgb, scene.disparity)
+    Image.fromarray(image).save(path)
+    return path

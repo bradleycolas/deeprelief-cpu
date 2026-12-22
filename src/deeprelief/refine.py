@@ -3,10 +3,10 @@
 Post-processing stages that sharpen the fused depth map before it is
 rendered or projected, without any additional model:
 
-- :func:`guided_filter` — the edge-preserving filter of He, Sun & Tang
+- :func:`guided_filter`: the edge-preserving filter of He, Sun & Tang
   (ECCV 2010): the RGB image guides a local linear model of the depth, so
   flat areas are smoothed while depth edges snap onto image edges.
-- :func:`refine_depth` — pipeline-facing wrapper working on disparity maps.
+- :func:`refine_depth`: pipeline-facing wrapper working on disparity maps.
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ def consolidate_regions(
     A plane preserves the legitimate depth gradient of a slanted surface
     (road, car side, wall) while removing intra-object noise and wobble;
     the correction is clipped so a bad fit can never drag a pixel far.
-    Small regions keep their original values.
+    Small regions and unassigned pixels (label 0) keep their original values.
     """
     out = disparity.astype(np.float64).copy()
     h, w = disparity.shape
@@ -81,6 +81,8 @@ def consolidate_regions(
     xn, yn = xx / max(w - 1, 1), yy / max(h - 1, 1)
     limit = max_correction * _disp_range(disparity)
     for region in np.unique(labels):
+        if region == 0:  # leftover pixels scattered over the image, not an object
+            continue
         mask = labels == region
         area = int(mask.sum())
         if area < min_area:

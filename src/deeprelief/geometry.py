@@ -1,4 +1,4 @@
-"""Depth map -> 3D geometry. This module is DeepRelief' core contribution.
+"""Depth map -> 3D geometry. This module is DeepRelief's core contribution.
 
 Naive depth-to-mesh triangulates every pixel quad, which stretches "webs" between
 foreground and background across depth discontinuities. Instead this module:
@@ -24,7 +24,7 @@ def disparity_to_depth(disparity: np.ndarray) -> np.ndarray:
     """Convert disparity-like model output to depth-like values (larger = farther).
 
     The DA-V2 Small output decreases with distance and falls to ~0 on
-    sky/infinity — the signature of disparity (verified empirically 2026-10-19
+    sky/infinity: the signature of disparity (verified empirically 2026-10-19
     on near/far regions of 3 photos). Inversion is z = 1 / max(d, eps), with
     eps = 1% of the median positive value, so a single zero pixel cannot send
     the background to infinity. Scale stays arbitrary (relative depth).
@@ -35,45 +35,52 @@ def disparity_to_depth(disparity: np.ndarray) -> np.ndarray:
     return (1.0 / np.maximum(d, eps)).astype(np.float32)
 
 
-def disparity_to_visual_depth(
-    disparity: np.ndarray,
-    near: float = 1.0,
-    far: float = 30.0,
+def disparity_to_relief_depth(
+    disparity: np.ndarray, near: float = 1.0, far: float = 8.0
 ) -> np.ndarray:
-    """Convert disparity to depth for 3D visualization with perceptual stretching.
+    """Unitless depth for the interactive preview, from relative disparity.
 
-    The raw disparity has a huge dynamic range where buildings (d~0.5-1.5) and
-    sky (d~0.02) collapse to the same far plane after 1/disparity. This applies
-    histogram equalization (like the B&W visualization) to stretch mid-range
-    differences, then maps to [near, far]. The result preserves the depth
-    layers visible in the B&W image.
-
-    Args:
-        disparity: disparity-like values (larger = nearer), shape (H, W).
-        near: 3D depth value for the closest disparity.
-        far: 3D depth value for the farthest disparity.
+    The disparity range is mapped linearly onto [1/far, 1/near], then inverted.
+    A plane in space is linear in disparity, so floors and walls stay flat;
+    only the depth range is a convention, since a relative map has no scale.
     """
-    from PIL import Image, ImageOps
-
     d = np.asarray(disparity, dtype=np.float64)
-    valid_mask = d > 0.01 * d.max() if d.max() > 0 else d > 0
-    valid = d[valid_mask]
-    if valid.size < 10:
-        return np.full_like(d, (near + far) / 2, dtype=np.float32)
-    # Percentile normalization (robust to outliers)
-    p2, p98 = np.percentile(valid, [2, 98])
-    if p98 <= p2:
-        return np.full_like(d, (near + far) / 2, dtype=np.float32)
-    norm = np.clip((d - p2) / (p98 - p2), 0, 1)
-    # Histogram equalization to stretch mid-range (like B&W viz)
-    # Convert to 8-bit, equalize, back to float
-    gray = (norm * 255).astype(np.uint8)
-    eq = np.asarray(ImageOps.equalize(Image.fromarray(gray))).astype(np.float64) / 255.0
-    # Map equalized [0,1] to depth [far, near] (0=far, 1=near)
-    depth = far - eq * (far - near)
-    # Keep invalid (sky) at far plane
-    depth[~valid_mask] = far
-    return depth.astype(np.float32)
+    low, high = np.percentile(d, [1, 99])
+    if high <= low:
+        return np.full(d.shape, (near + far) / 2, dtype=np.float32)
+    t = np.clip((d - low) / (high - low), 0.0, 1.2)
+    return (1.0 / (1.0 / far + t * (1.0 / near - 1.0 / far))).astype(np.float32)
+
+
+def occlusion_mask(depth: np.ndarray, ratio: float = 0.04) -> np.ndarray:
+    """True where depth jumps by more than *ratio* of itself between neighbors.
+
+    Relative to the local depth, so a 10 cm step matters at 1 m and not at
+    50 m. A slanted surface has a steady slope and a real occlusion does not,
+    so the second difference is tested along with the first.
+    """
+    with np.errstate(invalid="ignore", divide="ignore"):
+        log_depth = np.log(np.asarray(depth, dtype=np.float64))
+    log_depth = np.where(np.isfinite(log_depth), log_depth, 1e3)
+    mask = np.zeros(log_depth.shape, dtype=bool)
+    for axis in (0, 1):
+        z = np.moveaxis(log_depth, axis, 0)
+        out = np.moveaxis(mask, axis, 0)
+        step = np.abs(np.diff(z, axis=0))
+        bend = np.zeros_like(z)
+        bend[1:-1] = np.abs(z[2:] - 2 * z[1:-1] + z[:-2])
+        jump = (step > ratio) & (np.maximum(bend[1:], bend[:-1]) > ratio / 2)
+        out[1:] |= jump
+        out[:-1] |= jump
+    return mask
+
+
+def to_y_up(points: np.ndarray) -> np.ndarray:
+    """Camera frame (Y down, Z forward) -> glTF frame (Y up, Z toward the viewer).
+
+    A half turn about X: proportions and face orientation are unchanged.
+    """
+    return np.asarray(points) * np.array([1.0, -1.0, -1.0], dtype=np.float32)
 
 
 def smooth_depth(depth: np.ndarray, diameter: int = 5, sigma_range: float = 0.1) -> np.ndarray:

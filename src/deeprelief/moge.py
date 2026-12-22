@@ -1,33 +1,38 @@
-"""MoGe-2 depth estimator (Microsoft, MIT license).
+"""MoGe-2 metric depth (Microsoft; code MIT, weights CC-BY-NC-SA-4.0).
 
-MoGe-2 (vits-normal) outputs an affine point map, a foreground mask and
-a metric scale factor. Turning that into depth requires the model's own
-post-processing (see ``MoGeModel.infer`` in the official repository):
+The ONNX graph is the raw forward pass: an affine point map, a validity mask
+and a metric scale. Turning that into meters needs the post-processing of the
+official ``infer`` method, reimplemented here with numpy and scipy:
 
-1. recover the focal length and the Z shift from the point map by
-   least squares on a 64x64 downsample (``solve_optimal_focal_shift``,
-   reimplemented here with scipy from the official geometry code,
-   which is MIT-licensed like the model);
-2. depth = (point_z + shift) * metric_scale, in meters.
+1. recover the Z shift, and the focal length when the camera did not provide
+   it, by least squares on a 64x64 downsample;
+2. depth = (z + shift) * metric_scale, in meters.
 
-The previous version of this module skipped step 1 and returned the raw
-Z channel, which is meaningless on its own; that is why MoGe-2 was
-disabled in 2026-10. This implementation reproduces the official
-pipeline on top of the ONNX forward pass.
+Passing the real focal length (EXIF) matters: on NYU Depth V2 it lowers the
+mean distance error (see docs/evaluation.md).
+
+:func:`predict_isolated` runs the model in a child process, so its memory is
+returned to the system before the depth network loads.
 """
 
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
 from scipy.optimize import least_squares
 
-#: Default number of tokens (controls internal resolution). The official
-#: ``infer`` maps resolution_level 9 (its default) to the top of the
-#: model's token range, 3600 for the ViT-S variant.
-DEFAULT_NUM_TOKENS = 3600
+from .paths import require_model
+
+#: Token budgets (internal resolution). More tokens: finer, slower, heavier.
+POWER_TOKENS = {"fast": 1200, "balanced": 1800, "precise": 3600}
+DEFAULT_POWER = "balanced"
 
 #: Downsample size for the focal/shift solve (from the official code).
 _SOLVE_SIZE = 64
@@ -44,13 +49,6 @@ class MoGeResult:
 
     depth: np.ndarray
     fov_x_deg: float
-
-    @property
-    def disparity(self) -> np.ndarray:
-        """Inverse depth (larger = nearer), DeepRelief convention."""
-        return np.where(np.isfinite(self.depth), 1.0 / np.maximum(self.depth, 0.1), 0.0).astype(
-            np.float32
-        )
 
 
 def _normalized_view_plane_uv(width: int, height: int) -> np.ndarray:
@@ -75,70 +73,100 @@ def _nearest_resize(arr: np.ndarray, out_h: int, out_w: int) -> np.ndarray:
     return arr[yi][:, xi]
 
 
-def _solve_optimal_focal_shift(uv: np.ndarray, xyz: np.ndarray) -> tuple[float, float]:
-    """Solve ``min |focal * xy / (z + shift) - uv|`` for shift and focal.
+def _solve_shift(uv: np.ndarray, xyz: np.ndarray, focal: float | None) -> tuple[float, float]:
+    """Solve ``min |focal * xy / (z + shift) - uv|`` for the shift, and the focal if unknown.
 
-    Port of the official solver (MIT): for a given shift the optimal
-    focal is closed-form, so the least-squares problem is 1-D in shift.
+    For a given shift the optimal focal is closed-form, so the problem is
+    one-dimensional in both cases.
     """
-    uv_r = uv.reshape(-1, 2)
-    xy = xyz[..., :2].reshape(-1, 2)
-    z = xyz[..., 2].reshape(-1)
+    xy, z = xyz[:, :2], xyz[:, 2]
 
-    def residuals(uv_: np.ndarray, xy_: np.ndarray, z_: np.ndarray, shift: np.ndarray) -> np.ndarray:
-        xy_proj = xy_ / (z_ + shift)[:, None]
-        f = (xy_proj * uv_).sum() / np.square(xy_proj).sum()
-        return (f * xy_proj - uv_).ravel()
+    def project(shift: float) -> tuple[np.ndarray, float]:
+        projected = xy / (z + shift)[:, None]
+        f = focal if focal is not None else (projected * uv).sum() / np.square(projected).sum()
+        return projected, float(f)
 
-    solution = least_squares(partial(residuals, uv_r, xy, z), x0=0.0, ftol=1e-3, method="lm")
-    shift = float(solution["x"].squeeze())
-    xy_proj = xy / (z + shift)[:, None]
-    focal = float((xy_proj * uv_r).sum() / np.square(xy_proj).sum())
-    return shift, focal
+    def residuals(shift: np.ndarray) -> np.ndarray:
+        projected, f = project(shift)
+        return (f * projected - uv).ravel()
+
+    shift = float(least_squares(residuals, x0=0.0, ftol=1e-3, method="lm").x[0])
+    return shift, project(shift)[1]
 
 
-def _recover_focal_shift(points: np.ndarray, mask_binary: np.ndarray) -> tuple[float, float]:
-    """Recover (shift, focal) from a point map, official downsampled solve."""
-    height, width = mask_binary.shape
-    uv = _normalized_view_plane_uv(width, height)
-    points_lr = _nearest_resize(points, _SOLVE_SIZE, _SOLVE_SIZE)
-    uv_lr = _nearest_resize(uv, _SOLVE_SIZE, _SOLVE_SIZE)
-    mask_lr = _nearest_resize(mask_binary.astype(np.float32), _SOLVE_SIZE, _SOLVE_SIZE) > 0
-    if mask_lr.sum() < 2:
-        return 0.0, 1.0
-    return _solve_optimal_focal_shift(uv_lr[mask_lr], points_lr[mask_lr])
+def _recover_focal_shift(
+    points: np.ndarray, mask: np.ndarray, focal: float | None = None
+) -> tuple[float, float]:
+    """Recover (shift, focal) from a point map on the official downsampled grid."""
+    height, width = mask.shape
+    keep = _nearest_resize(mask, _SOLVE_SIZE, _SOLVE_SIZE)
+    if keep.sum() < 2:
+        raise ValueError("no measurable surface in this image")
+    uv = _nearest_resize(_normalized_view_plane_uv(width, height), _SOLVE_SIZE, _SOLVE_SIZE)
+    xyz = _nearest_resize(points, _SOLVE_SIZE, _SOLVE_SIZE)
+    return _solve_shift(uv[keep], xyz[keep], focal)
 
 
 class MoGeEstimator:
-    """MoGe-2 vits-normal via ONNX Runtime (CPU), metric depth output."""
+    """MoGe-2 ViT-S via ONNX Runtime (CPU), metric depth output."""
 
     def __init__(self, model_path: str | Path | None = None) -> None:
-        if model_path:
-            path = Path(model_path)
-        else:
-            path = Path(__file__).parent.parent.parent / "models" / "moge2_onnx" / "model.onnx"
-        if not path.exists():
-            raise FileNotFoundError(f"MoGe-2 ONNX model not found: {path}")
+        path = require_model(model_path, "moge2_vits_normal.onnx", "distance")
         self.session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
 
-    def predict(self, rgb: np.ndarray, num_tokens: int = DEFAULT_NUM_TOKENS) -> MoGeResult:
-        """RGB uint8 (H, W, 3) -> metric depth (meters) + recovered FOV."""
+    def predict(
+        self,
+        rgb: np.ndarray,
+        num_tokens: int = POWER_TOKENS[DEFAULT_POWER],
+        focal_px: float | None = None,
+    ) -> MoGeResult:
+        """RGB uint8 (H, W, 3) -> metric depth and horizontal field of view.
+
+        ``focal_px`` is the focal length in pixels of ``rgb`` when the camera
+        provides it; otherwise the focal is estimated from the image.
+        """
         height, width = rgb.shape[:2]
-        # The official inference feeds the image in [0, 1]; normalization
-        # happens inside the exported forward pass.
+        half_diagonal = float(np.hypot(width, height)) / 2.0
+        # The official inference feeds [0, 1]; normalization is in the graph.
         inp = (rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
         points, _normal, mask, scale = self.session.run(
             None, {"image": inp, "num_tokens": np.array(num_tokens, dtype=np.int64)}
         )
         points = points[0].astype(np.float64)
-        mask_binary = mask[0] > 0.5
-        metric_scale = float(np.asarray(scale).reshape(-1)[0])
+        valid = mask[0] > 0.5
+        known = focal_px / half_diagonal if focal_px else None
+        shift, focal = _recover_focal_shift(points, valid, known)
+        depth = (points[..., 2] + shift) * float(np.asarray(scale).reshape(-1)[0])
+        depth = np.where(valid & (depth > 0), depth, np.inf).astype(np.float32)
+        fov = float(np.degrees(2 * np.arctan(width / 2.0 / (focal * half_diagonal))))
+        return MoGeResult(depth=depth, fov_x_deg=fov)
 
-        shift, focal = _recover_focal_shift(points, mask_binary)
-        depth = (points[..., 2] + shift) * metric_scale
-        valid = mask_binary & (depth > 0)
-        depth = np.where(valid, depth, np.inf).astype(np.float32)
 
-        diagonal = float(np.hypot(width, height))
-        fov_x_deg = float(np.degrees(2 * np.arctan((width / diagonal) / focal)))
-        return MoGeResult(depth=depth, fov_x_deg=fov_x_deg)
+def predict_isolated(rgb: np.ndarray, num_tokens: int, focal_px: float | None = None) -> MoGeResult:
+    """Same as :meth:`MoGeEstimator.predict`, in a child process."""
+    require_model(None, "moge2_vits_normal.onnx", "distance")
+    with tempfile.TemporaryDirectory(prefix="deeprelief-") as tmp:
+        source, target = Path(tmp) / "in.npy", Path(tmp) / "out.npz"
+        np.save(source, rgb)
+        command = [sys.executable, "-m", "deeprelief.moge", str(source), str(target)]
+        done = subprocess.run(
+            [*command, str(num_tokens), str(focal_px or 0.0)],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+        )
+        if done.returncode != 0:
+            reason = (done.stderr.strip().splitlines() or ["unknown error"])[-1]
+            raise RuntimeError(f"distance estimation failed: {reason}")
+        with np.load(target) as data:
+            return MoGeResult(depth=data["depth"], fov_x_deg=float(data["fov"]))
+
+
+def _main(argv: list[str]) -> None:
+    source, target, tokens, focal = argv
+    result = MoGeEstimator().predict(np.load(source), int(tokens), float(focal) or None)
+    np.savez(target, depth=result.depth, fov=result.fov_x_deg)
+
+
+if __name__ == "__main__":
+    _main(sys.argv[1:])

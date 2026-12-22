@@ -3,10 +3,10 @@
 These effects use the estimated disparity map (larger = nearer) to transform
 the source photo, without any 3D reconstruction:
 
-- :func:`portrait_blur` — smartphone-style portrait mode: keep a focal band
+- :func:`portrait_blur`: smartphone-style portrait mode: keep a focal band
   sharp, progressively blur everything farther (and slightly nearer).
-- :func:`depth_fog` — atmospheric haze that grows with distance.
-- :func:`tilt_shift` — miniature effect: sharp horizontal band, blur elsewhere.
+- :func:`depth_fog`: atmospheric haze that grows with distance.
+- :func:`tilt_shift`: miniature effect: sharp horizontal band, blur elsewhere.
 
 All functions take (rgb uint8 (H, W, 3), disparity float32 (H, W)) and return
 an RGB uint8 image of the same shape. Pure numpy + PIL, fully testable.
@@ -15,7 +15,7 @@ an RGB uint8 image of the same shape. Pure numpy + PIL, fully testable.
 from __future__ import annotations
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 
 def _normalized_disparity(disparity: np.ndarray) -> np.ndarray:
@@ -97,6 +97,59 @@ def colorize_depth(disparity: np.ndarray) -> np.ndarray:
     nd = _normalized_disparity(disparity)
     rgb = _depth_colormap(nd)
     return (rgb * 255).astype(np.uint8)
+
+
+#: Candidate graduations of the metric legend, in meters.
+_LEGEND_TICKS = (0.2, 0.3, 0.5, 1, 2, 3, 5, 10, 20, 30, 50, 80)
+#: Finer ones, for scenes too shallow to show three of the above.
+_LEGEND_FINE_TICKS = (0.25, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 8)
+
+
+def colorize_meters(depth_m: np.ndarray) -> np.ndarray:
+    """Color heat map graduated in meters, with its legend below the image.
+
+    Same palette as :func:`colorize_depth` on a logarithmic scale, so near
+    distances stay readable. Pixels that cannot be measured are neutral gray.
+    """
+    depth = np.asarray(depth_m, dtype=np.float64)
+    finite = np.isfinite(depth) & (depth > 0)
+    if not finite.any():
+        raise ValueError("no measurable surface in this image")
+    near, far = np.percentile(depth[finite], [1, 99])
+    far = max(far, near * 1.5)
+    span = np.log(far / near)
+
+    def shade(z: np.ndarray) -> np.ndarray:
+        return (_depth_colormap(1.0 - np.log(z / near) / span) * 255).astype(np.uint8)
+
+    h, w = depth.shape
+    unit = max(8, round(max(h, w) / 64))  # everything below scales with the image
+    margin, bar, footer = 2 * unit, unit, 5 * unit
+    canvas = np.full((h + footer, w, 3), 255, dtype=np.uint8)
+    canvas[:h][finite] = shade(np.clip(depth[finite], near, far))
+    canvas[:h][~finite] = 205
+    ramp = near * np.exp(np.linspace(0, span, w - 2 * margin))
+    canvas[h + unit : h + unit + bar, margin : w - margin] = shade(ramp)
+
+    image = Image.fromarray(canvas)
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=1.5 * unit)
+    ticks = [tick for tick in _LEGEND_TICKS if near <= tick <= far]
+    if len(ticks) < 3:
+        fine = [tick for tick in _LEGEND_FINE_TICKS if near <= tick <= far]
+        ticks = max(ticks, fine, key=len)
+    occupied = -np.inf
+    for tick in ticks:
+        x = margin + np.log(tick / near) / span * (w - 2 * margin)
+        label = f"{tick:g} m"
+        half = draw.textlength(label, font=font) / 2
+        left = min(max(x - half, 2), w - 2 * half - 2)
+        if left < occupied + unit:
+            continue
+        draw.line([(x, h + unit + bar), (x, h + unit + 1.5 * bar)], fill=(60, 60, 60), width=1)
+        draw.text((left, h + unit + 1.6 * bar), label, fill=(30, 30, 30), font=font)
+        occupied = left + 2 * half
+    return np.asarray(image)
 
 
 def _clahe(gray: np.ndarray, tiles: int = 8, clip_limit: float = 0.01) -> np.ndarray:
@@ -211,27 +264,37 @@ def depth_preview_relief(disparity: np.ndarray, relief_strength: float = 0.55) -
     return (out * 255).astype(np.uint8)
 
 
+def _subject_focus(nd: np.ndarray) -> float:
+    """Normalized disparity of the main subject: what stands in the center.
+
+    The nearest surface is usually the ground, not the subject, so the focus
+    is read from the central area, leaning toward its nearer half.
+    """
+    h, w = nd.shape
+    center = nd[int(h * 0.35) : int(h * 0.65) + 1, int(w * 0.35) : int(w * 0.65) + 1]
+    return float(np.percentile(center, 60))
+
+
 def portrait_blur(
     rgb: np.ndarray,
     disparity: np.ndarray,
     focus: float | None = None,
     max_radius: float = 12.0,
+    depth_of_field: float = 0.12,
 ) -> np.ndarray:
-    """Portrait mode: sharp focal plane, blurred background.
+    """Portrait mode: sharp subject, blurred background.
 
     ``focus`` is the normalized disparity (0 far, 1 near) kept sharp; None
-    focuses on the nearest 10 % of the scene (typical subject plane).
-    Foreground closer than the focus is blurred at half strength, background
-    at full strength — like a real wide-aperture lens.
+    focuses on the subject in the center of the image. Everything within
+    ``depth_of_field`` of the focus stays sharp. Beyond, the background blurs
+    up to ``max_radius`` and the foreground at half strength.
     """
     nd = _normalized_disparity(disparity)
     if focus is None:
-        focus = float(np.percentile(nd[nd > 0], 90)) if (nd > 0).any() else 0.9
-    dist = np.abs(nd - focus)
-    # Background (farther than focus) blurs fully; foreground at half rate.
-    behind = nd < focus
-    amount = np.where(behind, dist / max(focus, 1e-6), dist / max(1 - focus, 1e-6) * 0.5)
-    return _pyramid_blend(rgb, amount, max_radius)
+        focus = _subject_focus(nd)
+    behind = np.clip((focus - nd - depth_of_field) / max(focus - depth_of_field, 0.1), 0, 1)
+    front = np.clip((nd - focus - depth_of_field) / max(1 - focus - depth_of_field, 0.1), 0, 1)
+    return _pyramid_blend(rgb, behind + 0.5 * front, max_radius)
 
 
 def depth_fog(
