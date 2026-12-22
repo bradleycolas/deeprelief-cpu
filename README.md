@@ -175,9 +175,9 @@ distances beyond a few dozen meters.
 - The 3D model is a relief seen from the camera: hidden sides stay
   empty.
 - Do not rely on the distances where safety or money depends on them.
-- Measured on macOS (Apple Silicon). The Windows installer exists but
-  has not been tested on a physical machine. Depth Anything V2 Large
-  is supported but has not been re-measured with this version.
+- Tested on macOS (Apple Silicon) and Windows 11 (Intel). The time and
+  memory figures above come from the Mac. Depth Anything V2 Large is
+  supported but has not been re-measured with this version.
 
 ## Licenses
 
