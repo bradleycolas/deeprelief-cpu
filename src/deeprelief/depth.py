@@ -1,6 +1,6 @@
 """Monocular depth inference with ONNX Runtime.
 
-Loads the verified Depth Anything V2 Small ONNX export and maps a photo to a
+Loads a verified Depth Anything V2 ONNX export and maps an image to a
 relative depth map. Preprocessing mirrors the official Depth-Anything-V2
 inference script (resize to 518, ImageNet normalization) so that published
 numbers stay comparable.
@@ -8,7 +8,6 @@ numbers stay comparable.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,18 +58,20 @@ def preprocess(rgb: np.ndarray, size: int = INPUT_SIZE) -> np.ndarray:
     return np.transpose(arr, (2, 0, 1))[np.newaxis].astype(np.float32)
 
 
+def _window(length: int) -> np.ndarray:
+    """Blending weights along one axis: 1 at the center, almost 0 at the borders."""
+    return np.sin(np.pi * (np.arange(length) + 0.5) / length) ** 2
+
+
 class DepthEstimator:
     """Thin wrapper around an ONNX Runtime session. CPU-only by design."""
 
-    def __init__(self, model_path: str | Path) -> None:
+    def __init__(self, model_path: str | Path | None = None) -> None:
         import onnxruntime as ort
 
-        path = Path(model_path)
-        if not path.is_file():
-            raise FileNotFoundError(
-                f"ONNX model not found: {path}\n"
-                "Run MacConfig.py (macOS) or WindowsConfig.py (Windows) first."
-            )
+        from deeprelief.paths import require_model
+
+        path = require_model(model_path, MODEL_FILENAME, "standard")
         self._session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
         self._input_name = self._session.get_inputs()[0].name
 
@@ -144,8 +145,9 @@ class DepthEstimator:
         The image is split into overlapping tiles; each tile is processed
         independently. Since the model outputs relative depth, tiles are
         scale-shift aligned to their neighbors via least squares on the
-        overlap region before Gaussian-weighted blending. This recovers fine
-        details that a single 518px inference would miss.
+        overlap region, then blended with weights that vanish at the tile
+        borders, so no seam shows. This recovers fine details that a single
+        518px inference would miss.
         """
 
         h, w = rgb.shape[:2]
@@ -153,7 +155,7 @@ class DepthEstimator:
             return self._predict_single(rgb)
 
         # Tile positions with overlap. An axis smaller than the tile gets a
-        # single position at 0 (the tile is padded by the loop below).
+        # single, shorter tile, which the network sees slightly stretched.
         stride = tile_size - overlap
 
         def _positions(length: int) -> list[int]:
@@ -174,23 +176,12 @@ class DepthEstimator:
         canvas = np.zeros((h, w), dtype=np.float64)
         canvas_weight = np.zeros((h, w), dtype=np.float64)
 
-        # Gaussian weight mask (1 at center, ~0 at edges)
-        yy, xx = np.mgrid[0:tile_size, 0:tile_size].astype(np.float32)
-        cy, cx = tile_size / 2, tile_size / 2
-        sigma = tile_size / 4
-        tile_weight = np.exp(-0.5 * ((xx - cx) ** 2 + (yy - cy) ** 2) / sigma**2)
-
         for y0 in ys:
             for x0 in xs:
                 tile_rgb = rgb[y0 : y0 + tile_size, x0 : x0 + tile_size]
                 th, tw = tile_rgb.shape[:2]
-                if th < tile_size or tw < tile_size:
-                    padded = np.zeros((tile_size, tile_size, 3), dtype=np.uint8)
-                    padded[:th, :tw] = tile_rgb
-                    tile_rgb = padded
-                result = self._predict_single(tile_rgb)
-                tile_depth = result.depth[:th, :tw].astype(np.float64)
-                tw_ = tile_weight[:th, :tw]
+                tile_depth = self._predict_single(tile_rgb).depth.astype(np.float64)
+                tw_ = np.outer(_window(th), _window(tw))
 
                 # Scale-shift align to canvas using overlap region
                 ov = (canvas_weight[y0 : y0 + th, x0 : x0 + tw] > 1e-9) & np.isfinite(tile_depth)
@@ -221,14 +212,7 @@ class DepthEstimator:
 
 
 def default_model_path() -> Path:
-    """Best-effort location of the verified ONNX model.
+    """Location of the default depth model (see :mod:`deeprelief.paths`)."""
+    from deeprelief.paths import models_dir
 
-    Never derived from ``__file__``: with a regular (non-editable) install the
-    package lives in site-packages while the weights live next to the project.
-    Resolution order: ``DEEPRELIEF_MODELS`` env dir, else ``./models`` under the
-    current working directory. ``main.py`` always passes an explicit path, so
-    this is only a fallback for direct library use.
-    """
-    env = os.environ.get("DEEPRELIEF_MODELS")
-    base = Path(env) if env else Path.cwd()
-    return (base / "models" / MODEL_FILENAME).resolve()
+    return models_dir() / MODEL_FILENAME
