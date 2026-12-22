@@ -1,69 +1,88 @@
-/* DeepRelief viewer: sober and neutral. System fonts, flat grays, no gradients,
-   no decorative colored borders. The 3D view is the visual; the chrome stays out. */
+/* Sober on purpose: system font, flat neutrals, the image carries the color. */
 
 :root {
-  --bg: #fafafa;
-  --panel: #ffffff;
   --ink: #1c1c1c;
-  --muted: #6b6b6b;
-  --line: #e2e2e2;
+  --muted: #666;
+  --line: #ddd;
+  --panel: #fff;
+  --stage: #f2f2f2;
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--ink);
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  line-height: 1.5;
-}
-
-header {
-  padding: 1.25rem 1.5rem;
-  border-bottom: 1px solid var(--line);
-  background: var(--panel);
-}
-
-header h1 { margin: 0; font-size: 1.4rem; }
-header p { margin: 0.25rem 0 0; color: var(--muted); }
-
-main {
   display: grid;
-  grid-template-columns: 300px 1fr;
-  gap: 1px;
-  background: var(--line);
-  min-height: calc(100vh - 89px);
+  grid-template-columns: 300px minmax(0, 1fr);
+  height: 100vh;
+  color: var(--ink);
+  background: var(--panel);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
-#input, #viewer { background: var(--panel); padding: 1.25rem; }
+aside { padding: 20px; border-right: 1px solid var(--line); overflow-y: auto; }
+h1 { margin: 0; font-size: 20px; }
+h2 { margin: 20px 0 8px; font-size: 15px; }
+p { margin: 8px 0; }
+a { color: inherit; }
+.muted, small { color: var(--muted); }
+small { display: block; font-size: 13px; }
 
-#viewer { display: flex; flex-direction: column; }
-
-#scene {
-  width: 100%;
-  height: 60vh;
-  background: #111;
+.file {
   display: block;
+  margin: 16px 0;
+  padding: 18px 12px;
+  border: 1px dashed #999;
+  border-radius: 6px;
+  text-align: center;
+  cursor: pointer;
+  overflow-wrap: anywhere;
 }
+.file.over { background: var(--stage); }
+.file input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.file:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
 
-.hint { color: var(--muted); font-size: 0.85rem; }
+fieldset { margin: 0; padding: 0; border: 0; }
+legend { padding: 0; font-weight: 600; }
+fieldset label { display: flex; gap: 10px; padding: 8px 0; cursor: pointer; }
+fieldset input { margin-top: 4px; }
 
+details { margin: 10px 0; }
+summary { cursor: pointer; }
+.row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; }
+
+button, select { font: inherit; }
 button {
-  font: inherit;
-  padding: 0.5rem 1rem;
-  background: var(--ink);
-  color: #fff;
-  border: none;
+  padding: 6px 12px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid #aaa;
+  border-radius: 6px;
   cursor: pointer;
 }
+button:hover:enabled { background: var(--stage); }
+button:disabled { opacity: 0.5; cursor: default; }
+#run { width: 100%; padding: 9px; color: #fff; background: var(--ink); border-color: var(--ink); }
+#run:hover:enabled { background: #000; }
+#effects { display: flex; flex-wrap: wrap; gap: 8px; }
+#status.error { color: #b00020; }
 
-button:hover { background: #000; }
+main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--stage); }
+#tabs { display: flex; gap: 20px; padding: 0 20px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
+#tabs button { padding: 12px 0; white-space: nowrap; background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); }
+#tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--ink); }
 
-input[type="file"] { font: inherit; margin-bottom: 0.75rem; }
+#stage { flex: 1; min-height: 0; padding: 16px; display: flex; align-items: center; justify-content: center; }
+#picture { position: relative; max-width: 100%; max-height: 100%; display: flex; }
+#image { display: block; }
+#picture.measure { cursor: crosshair; }
+#ruler { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+#scene { width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#hint { min-height: 1.5em; margin: 0 20px 14px; text-align: center; }
 
-#status { color: var(--muted); min-height: 1.5em; }
-
-@media (max-width: 700px) {
-  main { grid-template-columns: 1fr; }
+@media (max-width: 760px) {
+  body { grid-template-columns: 1fr; height: auto; }
+  aside { border-right: 0; border-bottom: 1px solid var(--line); }
+  main { height: 80vh; }
 }

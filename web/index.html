@@ -3,40 +3,81 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DeepRelief</title>
+<title>DeepRelief CPU</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <script type="importmap">
 { "imports": { "three": "./vendor/three.module.min.js" } }
 </script>
 </head>
 <body>
-<header>
+<aside>
   <h1>DeepRelief</h1>
-  <p>Photo &rarr; 3D, 100% local. <span id="health">checking model&hellip;</span></p>
-</header>
-<main>
-  <section id="input">
-    <form id="upload-form">
-      <input type="file" id="photo" name="photo" accept="image/*" required>
-      <label><input type="checkbox" id="quality"> Quality mode (slower, sharper objects)</label>
-      <button type="submit">Build 3D</button>
-    </form>
-    <p id="status"></p>
+  <p class="muted">Your images stay on this computer.</p>
+
+  <form id="form">
+    <label class="file" id="drop">
+      <input type="file" id="photo" accept="image/jpeg,image/png,image/webp,image/bmp" required>
+      <span id="file-name">Choose an image, or drop it here</span>
+    </label>
+
+    <fieldset>
+      <legend>What do you need?</legend>
+      <label><input type="radio" name="output" value="map" checked>
+        <span>Depth map<small>What is near, what is far</small></span></label>
+      <label><input type="radio" name="output" value="color">
+        <span>Depth map in color<small>Adds the color heat map</small></span></label>
+      <label><input type="radio" name="output" value="distance">
+        <span>Distances in meters<small>Measure between two points, 3D files</small></span></label>
+    </fieldset>
+
+    <details>
+      <summary>Settings</summary>
+      <label class="row">Depth model
+        <select id="model" name="model">
+          <option value="small">Small</option>
+          <option value="base">Base</option>
+          <option value="large">Large</option>
+        </select></label>
+      <label class="row">Distance effort
+        <select id="power" name="power">
+          <option value="fast">Fast</option>
+          <option value="balanced" selected>Balanced</option>
+          <option value="precise">Precise</option>
+        </select></label>
+      <label class="row">Object refinement, slower
+        <input type="checkbox" id="quality"></label>
+    </details>
+
+    <p id="notice" class="muted"></p>
+    <button type="submit" id="run">Process image</button>
+  </form>
+
+  <p id="status" role="status"></p>
+
+  <section id="results" hidden>
     <p id="downloads"></p>
-    <div id="effects" hidden>
-      <p>Photo effects (from the same depth map):
-        <button type="button" data-effect="portrait">Portrait</button>
-        <button type="button" data-effect="fog">Fog</button>
-        <button type="button" data-effect="parallax">3D photo</button>
-      </p>
-      <p id="effect-status"></p>
-      <img id="effect-result" alt="" style="max-width:100%">
+    <h2>Effects</h2>
+    <div id="effects">
+      <button type="button" data-effect="portrait">Portrait</button>
+      <button type="button" data-effect="fog">Fog</button>
+      <button type="button" data-effect="tilt-shift">Tilt-shift</button>
+      <button type="button" data-effect="parallax">Parallax</button>
     </div>
   </section>
-  <section id="viewer">
-    <canvas id="scene"></canvas>
-    <p class="hint">Drag to rotate, scroll to zoom.</p>
-  </section>
+</aside>
+
+<main>
+  <nav id="tabs" role="tablist" hidden></nav>
+  <div id="stage">
+    <p id="empty" class="muted">The result appears here.</p>
+    <div id="picture" hidden>
+      <img id="image" alt="">
+      <svg id="ruler" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"></svg>
+    </div>
+    <canvas id="scene" hidden></canvas>
+  </div>
+  <p id="hint" class="muted" role="status"></p>
 </main>
 <script type="module" src="app.js"></script>
 </body>
