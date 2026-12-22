@@ -16,6 +16,10 @@ architecture, will live in its own repository.
 Français : [docs/description.md](docs/description.md) ·
 English: [docs/description-en.md](docs/description-en.md)
 
+| Before: one image | After: estimated distances | After: 3D model |
+|:---:|:---:|:---:|
+| <img src="assets/example-image.jpg" alt="White van in a parking lot, original image" width="270"> | <img src="assets/example-distances.png" alt="Heat map of the same scene, graduated from 3 to 20 meters" width="270"> | <img src="assets/example-3d.png" alt="The same scene as a 3D model, seen from another angle" width="270"> |
+
 ## What it does
 
 | Output | You get |
