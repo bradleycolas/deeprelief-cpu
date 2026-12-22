@@ -16,9 +16,19 @@ architecture, will live in its own repository.
 Français : [docs/description.md](docs/description.md) ·
 English: [docs/description-en.md](docs/description-en.md)
 
+<p align="center">
+  <img src="assets/deeprelief-demo.gif" alt="The web interface: an image is dropped, two points are clicked, the distance appears, then the 3D model turns" width="800">
+</p>
+
 | Before: one image | After: depth map | After: estimated distances | After: 3D model |
 |:---:|:---:|:---:|:---:|
 | <img src="assets/example-image.jpg" alt="White van in a parking lot, original image" width="200"> | <img src="assets/example-depth.png" alt="Black-and-white depth map of the same scene, near parts lighter" width="200"> | <img src="assets/example-distances.png" alt="Heat map of the same scene, graduated from 3 to 20 meters" width="200"> | <img src="assets/example-3d.png" alt="The same scene as a 3D model, seen from another angle" width="200"> |
+| <img src="assets/example-city-image.jpg" alt="People at a lookout in front of the Montreal skyline, original image" width="200"> | <img src="assets/example-city-depth.png" alt="Black-and-white depth map of the lookout, near parts lighter" width="200"> | <img src="assets/example-city-distances.png" alt="Heat map of the lookout, graduated in meters" width="200"> | <img src="assets/example-city-3d.png" alt="The lookout as a 3D model, seen from another angle" width="200"> |
+
+Far distances are underestimated: the towers in the second example are
+much farther away than the scale suggests. See [Limits](#limits).
+
+<sub>City image: [Kondiaronk Belvedere, Montreal](https://commons.wikimedia.org/wiki/File:Kondiaronk_Belvedere,_Montreal_city,_Canada.jpg) by Wilfredo Rodríguez, CC0.</sub>
 
 ## What it does
 
@@ -147,6 +157,7 @@ errors, and do not trust distances beyond a few dozen meters.
 - One image never contains the true scale. The model infers it from
   what it recognizes, and can be wrong on unusual scenes, miniatures,
   mirrors, glass, or pictures of pictures.
+- Far objects, such as a skyline, come out much closer than they are.
 - The 3D model is a relief seen from the camera: hidden sides stay
   empty.
 - Do not rely on the distances where safety or money depends on them.
