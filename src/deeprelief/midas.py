@@ -12,6 +12,8 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
+from .paths import require_model
+
 #: MiDaS tiny input size (fixed)
 MIDAS_INPUT_SIZE = 256
 
@@ -27,12 +29,7 @@ class MiDaSEstimator:
     """MiDaS dpt-swinv2-tiny-256 via ONNX Runtime (CPU)."""
 
     def __init__(self, model_path: str | Path | None = None) -> None:
-        if model_path:
-            path = Path(model_path)
-        else:
-            path = Path(__file__).parent.parent.parent / "models" / "midas_tiny_256.onnx"
-        if not path.exists():
-            raise FileNotFoundError(f"MiDaS ONNX model not found: {path}")
+        path = require_model(model_path, "midas_tiny_256.onnx", "ensemble")
         self.session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
         self.input_name = self.session.get_inputs()[0].name
 
@@ -43,9 +40,9 @@ class MiDaSEstimator:
         convention as DA-V2.
         """
         h, w = rgb.shape[:2]
-        # Resize to 256x256, normalize to [0, 1]
-        img = Image.fromarray(rgb).resize((MIDAS_INPUT_SIZE, MIDAS_INPUT_SIZE), Image.BILINEAR)
-        arr = np.asarray(img).astype(np.float32) / 255.0
+        # Official processor: bicubic resize to 256x256, then [-1, 1] normalization.
+        img = Image.fromarray(rgb).resize((MIDAS_INPUT_SIZE, MIDAS_INPUT_SIZE), Image.BICUBIC)
+        arr = np.asarray(img).astype(np.float32) / 127.5 - 1.0
         # HWC -> CHW, add batch dim
         inp = arr.transpose(2, 0, 1)[None, ...].astype(np.float32)
 
@@ -53,7 +50,7 @@ class MiDaSEstimator:
         depth = out[0]  # (256, 256)
 
         # Upsample back to (H, W)
-        depth_img = Image.fromarray(depth.astype(np.float32), mode="F")
+        depth_img = Image.fromarray(depth.astype(np.float32))
         depth_up = np.asarray(depth_img.resize((w, h), Image.BILINEAR), dtype=np.float32)
 
         return MiDaSResult(depth=depth_up)

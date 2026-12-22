@@ -4,10 +4,8 @@ MobileSAM's official export script only produces the prompt decoder (it
 takes precomputed image embeddings). A pure ONNX Runtime pipeline needs
 the image encoder as its own graph too, so we export both here.
 
-Run once during development (requires torch + timm + the MobileSAM repo
-checkout and checkpoint under models/, none of which ship):
-
-    python tools/export_mobilesam.py
+Requires the [export] extra and models/mobile_sam.pt, both handled by
+tools/install_models.py. The official code is fetched at a pinned commit.
 
 Outputs models/mobilesam_encoder.onnx and models/mobilesam_decoder.onnx.
 The checkpoint is ``weights/mobile_sam.pt`` from
@@ -15,16 +13,17 @@ https://github.com/ChaoningZhang/MobileSAM (Apache-2.0).
 """
 
 import sys
-from pathlib import Path
 
 import torch
+from _common import ROOT, fetch_source
 
-ROOT = Path(__file__).parent.parent
-sys.path.insert(0, str(ROOT / "models" / "_mobilesam_repo"))
-sys.path.insert(0, str(ROOT / "models" / "_mobilesam_repo" / "scripts"))
+REPO = "ChaoningZhang/MobileSAM"
+COMMIT = "f706ad9c4eb7f219c00d9050e46328518ffb65d2"
 
-from export_onnx_model import SamOnnxModel  # noqa: E402
+sys.path.insert(0, str(fetch_source(REPO, COMMIT, ROOT / "models" / "_mobilesam_repo")))
+
 from mobile_sam import sam_model_registry  # noqa: E402
+from mobile_sam.utils.onnx import SamOnnxModel  # noqa: E402
 
 
 class EncoderOnly(torch.nn.Module):

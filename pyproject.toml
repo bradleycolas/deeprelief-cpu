@@ -1,16 +1,16 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "deeprelief"
-version = "0.1.0"
-description = "Turn a photo into 3D, locally, on CPU. Part of Brad's Lens series."
+version = "0.2.0"
+description = "One image to a depth map, distances in meters and a 3D model, locally, on CPU."
 readme = "README.md"
-license = { text = "MIT" }
-requires-python = ">=3.10"
+license = "MIT"
+requires-python = ">=3.12,<3.15"
 authors = [{ name = "Brad Technologies" }]
-keywords = ["3d", "depth-estimation", "onnx", "photogrammetry"]
+keywords = ["3d", "depth-estimation", "onnx", "metric-depth"]
 dependencies = [
     "numpy==2.5.4",
     "onnxruntime==1.31.0",
@@ -32,6 +32,7 @@ export = [
     "onnx==1.23.2",
     "onnxscript==0.7.2",
     "opencv-python-headless==5.0.0.93",
+    "safetensors>=0.6",
     "timm==1.0.30",
     "torch==2.14.1",
     "torchvision==0.29.1",
@@ -46,7 +47,7 @@ dev = [
 where = ["src"]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py312"
 line-length = 100
 # models/ holds the official Depth-Anything-V2 clone and weights (third-party,
 # never linted); data/ holds test images; web/vendor holds vendored three.js;

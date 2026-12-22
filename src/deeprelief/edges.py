@@ -12,6 +12,8 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
+from .paths import require_model
+
 #: BGR channel means of the BIPED training set (HED-style preprocessing).
 _BGR_MEAN = np.array([104.007, 116.669, 122.679], dtype=np.float32)
 
@@ -20,12 +22,7 @@ class EdgeDetector:
     """TEED edge probability via ONNX Runtime (CPU)."""
 
     def __init__(self, model_path: str | Path | None = None) -> None:
-        if model_path:
-            path = Path(model_path)
-        else:
-            path = Path(__file__).parent.parent.parent / "models" / "teed.onnx"
-        if not path.exists():
-            raise FileNotFoundError(f"TEED model not found: {path}")
+        path = require_model(model_path, "teed.onnx", "quality")
         self.session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
 
     def predict(self, rgb: np.ndarray) -> np.ndarray:

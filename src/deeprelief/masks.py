@@ -20,6 +20,8 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
+from .paths import require_model
+
 _SAM_SIZE = 1024
 _PIXEL_MEAN = np.array([123.675, 116.28, 103.53], dtype=np.float32)
 _PIXEL_STD = np.array([58.395, 57.12, 57.375], dtype=np.float32)
@@ -54,12 +56,8 @@ class MaskGenerator:
         encoder_path: str | Path | None = None,
         decoder_path: str | Path | None = None,
     ) -> None:
-        models = Path(__file__).parent.parent.parent / "models"
-        enc = Path(encoder_path) if encoder_path else models / "mobilesam_encoder.onnx"
-        dec = Path(decoder_path) if decoder_path else models / "mobilesam_decoder.onnx"
-        for p in (enc, dec):
-            if not p.exists():
-                raise FileNotFoundError(f"MobileSAM model not found: {p}")
+        enc = require_model(encoder_path, "mobilesam_encoder.onnx", "quality")
+        dec = require_model(decoder_path, "mobilesam_decoder.onnx", "quality")
         self.encoder = ort.InferenceSession(str(enc), providers=["CPUExecutionProvider"])
         self.decoder = ort.InferenceSession(str(dec), providers=["CPUExecutionProvider"])
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Export Depth Anything V2 Small to ONNX and verify numeric parity.
+"""Export Depth Anything V2 (Small, Base or Large) to ONNX and verify numeric parity.
 
 Reads the verified official checkpoint from the models directory, builds the
-model with the official Depth-Anything-V2 code (Apache-2.0, cloned shallow from
-GitHub), exports a CPU-friendly ONNX graph (fixed opset, fixed 518x518 input),
+model with the official Depth-Anything-V2 code (Apache-2.0, fetched at a pinned
+commit), exports a CPU-friendly ONNX graph (fixed opset, fixed 518x518 input),
 then runs both the PyTorch model and the ONNX model on the same sample images
 and reports the numeric gap.
 
@@ -27,59 +27,44 @@ to climb.
 
 Usage:
 
-    python tools/export_onnx.py --models-dir models
+    python tools/export_onnx.py --size small
 """
 
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from download_model import CHECKPOINT_NAME, CHECKPOINT_SHA256, sha256_of  # noqa: E402
+from _common import MODELS, PARITY_MAX_ABS_DIFF, ROOT, fetch_source, sha256_of
 
-#: Acceptance threshold for max abs(PyTorch - ONNX) per sample image.
-PARITY_MAX_ABS_DIFF = 1e-3
+sys.path.insert(0, str(ROOT / "src"))
 
-REPO_URL = "https://github.com/DepthAnything/Depth-Anything-V2"
-REPO_DIRNAME = "_da2_repo"
+from deeprelief.catalog import MODELS as CATALOG  # noqa: E402
 
-#: Official ViT-S configuration from the Depth-Anything-V2 README.
-VITS_CONFIG = {"encoder": "vits", "features": 64, "out_channels": [48, 96, 192, 384]}
+REPO = "DepthAnything/Depth-Anything-V2"
+COMMIT = "a561b849ebae10a6f5ef49e26c83cbbcd36c71bf"
 
-ONNX_FILENAME = "depth_anything_v2_small.onnx"
+#: Official configurations from the Depth-Anything-V2 README.
+CONFIGS = {
+    "small": {"encoder": "vits", "features": 64, "out_channels": [48, 96, 192, 384]},
+    "base": {"encoder": "vitb", "features": 128, "out_channels": [96, 192, 384, 768]},
+    "large": {"encoder": "vitl", "features": 256, "out_channels": [256, 512, 1024, 1024]},
+}
+
 INPUT_SIZE = 518
-#: Opset requested at export. torch 2.14 auto-upgrades 17 -> 18 (its minimum with
-#: implementations); the parity check above is what actually qualifies the file.
+#: Opset requested at export; the parity check is what qualifies the file.
 OPSET = 18
 
 
-def ensure_repo(models_dir: Path) -> Path:
-    """Shallow-clone the official model code (or reuse the existing clone)."""
-    repo = models_dir / REPO_DIRNAME
-    if (repo / "depth_anything_v2" / "dpt.py").is_file():
-        print(f"official code already cloned: {repo}")
-        return repo
-    print(f"cloning {REPO_URL} (shallow) ...")
-    subprocess.run(
-        ["git", "clone", "--depth", "1", REPO_URL, str(repo)],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return repo
-
-
-def load_torch_model(repo: Path, checkpoint: Path):
+def load_torch_model(repo: Path, checkpoint: Path, size: str):
     """Instantiate DepthAnythingV2 (official code) and load the checkpoint."""
     import torch
 
     sys.path.insert(0, str(repo))
     from depth_anything_v2.dpt import DepthAnythingV2
 
-    model = DepthAnythingV2(**VITS_CONFIG)
+    model = DepthAnythingV2(**CONFIGS[size])
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)
     load_result = model.load_state_dict(state, strict=False)
     if load_result.missing_keys or load_result.unexpected_keys:
@@ -148,26 +133,24 @@ def parity_check(model, onnx_path: Path) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--models-dir", required=True, help="directory with the checkpoint")
+    parser.add_argument("--size", choices=sorted(CONFIGS), default="small")
     args = parser.parse_args()
 
-    # Always score the repo's own source tree, never a stale installed copy.
-    repo_root = Path(__file__).resolve().parent.parent
-    sys.path.insert(0, str(repo_root / "src"))
-
-    models_dir = Path(args.models_dir)
-    checkpoint = models_dir / CHECKPOINT_NAME
-    if not checkpoint.is_file() or sha256_of(checkpoint) != CHECKPOINT_SHA256:
-        print(f"ERROR: verified checkpoint missing in {models_dir}", file=sys.stderr)
-        print("Run: python tools/download_model.py --models-dir", args.models_dir, file=sys.stderr)
+    spec = CATALOG[args.size]
+    checkpoint = MODELS / spec.checkpoint.filename
+    if not checkpoint.is_file() or sha256_of(checkpoint) != spec.checkpoint.sha256:
+        print(f"ERROR: verified checkpoint missing: {checkpoint}", file=sys.stderr)
+        print(f"Run: python tools/install_models.py {args.size}", file=sys.stderr)
         return 1
 
-    repo = ensure_repo(models_dir)
-    model = load_torch_model(repo, checkpoint)
-    onnx_path = models_dir / ONNX_FILENAME
+    model = load_torch_model(
+        fetch_source(REPO, COMMIT, MODELS / "_da2_repo"), checkpoint, args.size
+    )
+    onnx_path = MODELS / spec.outputs[0]
     export_onnx(model, onnx_path)
     print("parity check (torch vs ONNX):")
     if not parity_check(model, onnx_path):
+        onnx_path.unlink()
         print("ERROR: parity check failed.", file=sys.stderr)
         return 1
     print("parity check passed.")

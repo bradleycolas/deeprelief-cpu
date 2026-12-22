@@ -1,8 +1,9 @@
 # virtualenv
 .venv/
+.pip-tmp/
 
 # Model weights: never committed. Downloaded and SHA-256-verified by
-# MacConfig.py / WindowsConfig.py from the official URLs (see docs/research.md).
+# the installer from the official URLs (see src/deeprelief/catalog.py).
 models/
 *.onnx
 *.pt
@@ -10,12 +11,19 @@ models/
 *.ckpt
 *.bin
 *.safetensors
+*.onnx.data
 
 # Generated artifacts and test/eval data (never committed)
 data/
 *.ply
 *.glb
-preview*.png
+*-preview.png
+*_depth.png
+*_depthcolor.png
+*_portrait.png
+*_fog.png
+*_tiltshift.png
+*_3d.gif
 
 # Python
 __pycache__/
@@ -27,10 +35,6 @@ build/
 .ruff_cache/
 htmlcov/
 .coverage
-
-# Project bridge journal: personal working notes, not part of the repo.
-CLAUDE.md
-CONTEXT.md
 
 # OS
 .DS_Store

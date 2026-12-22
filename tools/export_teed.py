@@ -7,7 +7,7 @@ uses. ``tools/teed_build/`` therefore holds the model's own source files
 import lines adjusted, so the export needs nothing but torch.
 
 Run once (requires the [export] extra and models/teed_biped_5.pth,
-fetched by tools/download_quality_models.py):
+fetched by tools/install_models.py):
 
     python tools/export_teed.py
 
@@ -42,7 +42,7 @@ def main() -> int:
     checkpoint = ROOT / "models" / "teed_biped_5.pth"
     if not checkpoint.exists():
         print(f"ERROR: checkpoint not found: {checkpoint}", file=sys.stderr)
-        print("Run tools/download_quality_models.py first.", file=sys.stderr)
+        print("Run: python tools/install_models.py teed", file=sys.stderr)
         return 1
     model = TED()
     model.load_state_dict(torch.load(checkpoint, map_location="cpu"))
