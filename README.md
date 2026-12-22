@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/deeprelief-logo.png" alt="DeepRelief" width="420">
+  <img src="assets/deeprelief-logo.svg" alt="DeepRelief" width="420">
 </p>
 
 # DeepRelief CPU
