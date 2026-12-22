@@ -48,6 +48,18 @@ Distances are **estimates**, never tape-measure values. See
 
 Requires Python 3.12 to 3.14.
 
+**1. Get the project**
+
+```bash
+git clone https://github.com/bradleycolas/deeprelief-cpu.git
+cd deeprelief-cpu
+```
+
+Without Git: [download the ZIP file](https://github.com/bradleycolas/deeprelief-cpu/archive/refs/heads/main.zip),
+extract it, then open a terminal in the extracted folder.
+
+**2. Run the setup script**
+
 ```bash
 # macOS
 python3 MacConfig.py --with distance

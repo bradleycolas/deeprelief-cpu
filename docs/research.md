@@ -31,7 +31,7 @@ anything not found is marked as such. Research completed 2026-10-19.
   Exportable via torch.onnx (standard DINOv2 + DPT architecture).
 - Weights: `depth_anything_v2_vits.pth` = 99,218,434 bytes (~99 MB), verified via the HF API.
   Official URL: https://huggingface.co/depth-anything/Depth-Anything-V2-Small
-  Metric indoor variant: https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Indoor-Small
+  Metric indoor variant: https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf
 
 ### A2. MiDaS v3.1 (Intel Labs: repo archived August 2025)
 
