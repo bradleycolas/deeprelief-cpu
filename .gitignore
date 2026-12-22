@@ -1,0 +1,37 @@
+# virtualenv
+.venv/
+
+# Model weights: never committed. Downloaded and SHA-256-verified by
+# MacConfig.py / WindowsConfig.py from the official URLs (see docs/research.md).
+models/
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.safetensors
+
+# Generated artifacts and test/eval data (never committed)
+data/
+*.ply
+*.glb
+preview*.png
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Project bridge journal: personal working notes, not part of the repo.
+CLAUDE.md
+CONTEXT.md
+
+# OS
+.DS_Store
+Thumbs.db
