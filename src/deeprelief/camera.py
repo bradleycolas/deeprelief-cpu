@@ -42,6 +42,11 @@ class CameraIntrinsics:
     cy: float
     source: str
 
+    @property
+    def from_file(self) -> bool:
+        """Whether the image file gave the focal length, instead of an estimate."""
+        return self.source.startswith("exif")
+
 
 def default_intrinsics(width: int, height: int, fov_deg: float = 60.0) -> CameraIntrinsics:
     """Heuristic intrinsics from a horizontal field of view.

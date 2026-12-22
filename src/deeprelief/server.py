@@ -140,6 +140,7 @@ class Session:
             "fov_y": math.degrees(2 * math.atan(height / 2 / scene.intrinsics.fy)),
             "meters": scene.depth_m is not None,
             "camera": scene.intrinsics.source,
+            "focal_known": scene.intrinsics.from_file,
         }
 
 

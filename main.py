@@ -138,6 +138,11 @@ def process(args: argparse.Namespace) -> None:
             f"Distance to the camera:      about {result.camera_to_a_m:.2f} m "
             f"and {result.camera_to_b_m:.2f} m (estimates)"
         )
+    if options.distance and not scene.intrinsics.from_file:
+        print(
+            "Note: this file has no focal length, so distances are less reliable.\n"
+            "      Use the original file from the camera if you have it."
+        )
     print(f"Analyzed in {scene.seconds:.1f} s.")
 
 

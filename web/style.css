@@ -67,6 +67,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 #run:hover:enabled { background: #000; }
 #effects { display: flex; flex-wrap: wrap; gap: 8px; }
 #status.error { color: #b00020; }
+#focal { padding-left: 10px; border-left: 3px solid #b26a00; }
 
 main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--stage); }
 #tabs { display: flex; gap: 20px; padding: 0 20px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }

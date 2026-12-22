@@ -266,6 +266,7 @@ form.addEventListener('submit', async (e) => {
   if ($('quality').checked) body.append('quality', '1');
   setBusy(true);
   setStatus('Processing on this computer...');
+  $('focal').hidden = true;
   try {
     result = await read(await fetch('/api/process', { method: 'POST', body }));
     // Result files keep the same name from one image to the next.
@@ -275,6 +276,7 @@ form.addEventListener('submit', async (e) => {
     sourceUrl = URL.createObjectURL(file);
     await load3d();
     setStatus(`Done in ${result.seconds} s.`);
+    $('focal').hidden = !result.meters || result.focal_known;
     const links = [['depth', 'Depth map'], ['color', 'Color map'], ['ply', '.ply'], ['glb', '.glb']];
     $('downloads').replaceChildren('Download: ', ...links.filter(([key]) => result.files[key]).flatMap(([key, label], i) => {
       const link = document.createElement('a');
