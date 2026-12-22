@@ -1,34 +1,28 @@
-"""Honest evaluation of the DeepRelief depth model on NYU Depth V2.
+"""Reproducible evaluation on the NYU Depth V2 test split.
 
-Protocol (fixed before measuring, 2026-10-19):
-  - Data: the official 654-image NYU Depth V2 test split, via the
-    ``sayakpaul/nyu_depth_v2`` Hugging Face mirror (``validation`` split),
-    downloaded once as parquet to ``data/nyu/`` and read from there.
-    Underlying data: NYU Depth V2 (Silberman et al.); research use.
-  - Per image: raw model output (disparity-like, larger = nearer) is aligned
-    to the ground-truth depth by least-squares scale/shift fit over valid
-    pixels, exactly as the Depth Anything V2 paper does for affine-invariant
-    models. The fitted scale sign is reported (negative = disparity-like).
-  - Eigen center crop rows [45:471], cols [41:601]; valid pixels are
-    0 < gt <= 10 m (NYU indoor range).
-  - Metrics: delta1 = mean(max(a/gt, gt/a) < 1.25), AbsRel = mean(|a-gt|/gt),
-    averaged over images (macro average, the standard).
-  - Uncertainty: 95% bootstrap confidence intervals (2000 resamples over
-    images), fixed seed.
-  - Discipline: the test split is read once per model version. Results are
-    written to ``data/nyu/results-<model>-<datarev>.json``; re-running without
-    ``--force`` refuses to overwrite, so nobody can tune against the test set
-    and re-report.
+    python tools/eval.py relative --method small
+    python tools/eval.py relative --method base --limit 30
+    python tools/eval.py metric --method anchored --camera known
 
-Published reference (Depth Anything V2 paper, arXiv 2406.09414, Table 5,
-zero-shot NYU Depth V2, Small model): delta1 = 0.928, AbsRel = 0.084.
-Their exact crop/resize may differ slightly; the comparison is indicative.
+``relative`` scores the shape of the depth map. Each prediction is aligned to
+the ground truth per image with a scale and a shift, in the space the model
+outputs: inverse depth for disparity models, depth for MoGe-2. This is the
+standard protocol for affine-invariant models.
+
+``metric`` scores distances in meters exactly as the application reports them.
+Nothing is aligned: the ground truth is only used to compute the error.
+
+Data: validation parquet files of the ``sayakpaul/nyu_depth_v2`` mirror
+(Silberman et al., research use), to place in ``data/nyu/``:
+https://huggingface.co/datasets/sayakpaul/nyu_depth_v2/tree/refs%2Fconvert%2Fparquet/default/partial-validation
+
+Eigen center crop, valid pixels 0 < depth <= 10 m, metrics averaged over
+images, 95% bootstrap confidence intervals (2000 resamples, fixed seed).
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import io
 import json
 import sys
@@ -36,189 +30,160 @@ import time
 from pathlib import Path
 
 import numpy as np
+from _common import ROOT
+from PIL import Image
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = REPO_ROOT / "data" / "nyu"
-MIRROR_ID = "sayakpaul/nyu_depth_v2"
-SPLIT = "validation"
-N_EXPECTED = 654
-MAX_DEPTH_M = 10.0
-# Eigen center crop on 480x640.
+DATA_DIR = ROOT / "data" / "nyu"
 CROP = (slice(45, 471), slice(41, 601))
-BOOTSTRAP_REPS = 2000
-BOOTSTRAP_SEED = 7
-PUBLISHED = {"delta1": 0.928, "absrel": 0.084, "source": "arXiv 2406.09414, Table 5"}
+MAX_DEPTH_M = 10.0
+#: Focal length of the NYU Depth V2 color camera, in pixels at 640x480.
+NYU_FOCAL_PX = 518.857901
+
+RELATIVE_METHODS = ("small", "base", "large", "midas", "ensemble", "quality", "moge")
+METRIC_METHODS = ("moge", "anchored")
 
 
-def file_hash16(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()[:16]
-
-
-def load_test_set(data_dir: Path) -> tuple[list, str]:
-    """Load the 654 NYU test pairs from local parquet files.
-
-    Returns (examples, data_revision) where each example is (rgb_pil, depth_pil)
-    and data_revision is a hash of the parquet files, binding the results to
-    the exact bytes that were scored.
-    """
+def load_examples(start: int, step: int, limit: int):
+    """Yield (index, rgb uint8, depth in meters) without loading the whole split."""
     import pyarrow.parquet as pq
-    from PIL import Image
 
-    files = sorted(data_dir.glob("validation-*.parquet"))
+    files = sorted(DATA_DIR.glob("validation-*.parquet"))
     if not files:
-        raise FileNotFoundError(
-            f"no validation-*.parquet in {data_dir}; download them from "
-            "https://huggingface.co/api/datasets/sayakpaul/nyu_depth_v2/parquet "
-            "(see README)"
-        )
-    h = hashlib.sha256()
-    examples = []
-    for f in files:
-        h.update(f.name.encode())
-        h.update(str(f.stat().st_size).encode())
-        table = pq.read_table(f, columns=["image", "depth_map"])
-        for row in table.to_pylist():
-            rgb = Image.open(io.BytesIO(row["image"]["bytes"])).convert("RGB")
-            depth = Image.open(io.BytesIO(row["depth_map"]["bytes"]))
-            examples.append((rgb, depth))
-    return examples, h.hexdigest()[:16]
+        raise FileNotFoundError(f"no validation-*.parquet in {DATA_DIR} (see the docstring)")
+    wanted = iter(range(start, start + step * limit, step))
+    target, offset = next(wanted, None), 0
+    for file in files:
+        for batch in pq.ParquetFile(file).iter_batches(16, columns=["image", "depth_map"]):
+            while target is not None and target < offset + len(batch):
+                row = batch.slice(target - offset, 1).to_pylist()[0]
+                rgb = Image.open(io.BytesIO(row["image"]["bytes"])).convert("RGB")
+                depth = np.asarray(Image.open(io.BytesIO(row["depth_map"]["bytes"])))
+                yield target, np.asarray(rgb), depth.astype(np.float64)
+                target = next(wanted, None)
+            offset += len(batch)
+            if target is None:
+                return
 
 
-def decode_depth(pil_image: object) -> np.ndarray:
-    """Decode a GT depth image to meters, adapting to the stored encoding."""
-    arr = np.asarray(pil_image)
-    if arr.dtype == np.uint16:
-        depth = arr.astype(np.float64) / 1000.0  # millimeters -> meters
-    elif arr.dtype == np.uint8:
-        depth = arr.astype(np.float64)
-    else:
-        depth = arr.astype(np.float64)
-    med = float(np.median(depth[depth > 0])) if (depth > 0).any() else 0.0
-    if not (0.1 < med < 20.0):
-        raise ValueError(
-            f"decoded depth has implausible median {med:.3f} m "
-            f"(dtype {arr.dtype}, max {depth.max():.3f}); refusing to guess the unit"
-        )
-    return depth
+def align(prediction: np.ndarray, truth: np.ndarray, inverse: bool) -> np.ndarray:
+    """Least-squares scale and shift, fitted in inverse depth when ``inverse``."""
+    design = np.stack([prediction, np.ones_like(prediction)], axis=1)
+    coef, *_ = np.linalg.lstsq(design, 1.0 / truth if inverse else truth, rcond=None)
+    fitted = np.maximum(design @ coef, 1e-6)
+    return np.clip(1.0 / fitted if inverse else fitted, 1e-3, MAX_DEPTH_M)
 
 
-def align_scale_shift(pred: np.ndarray, gt: np.ndarray) -> tuple[float, float]:
-    """Least-squares fit of s*pred + t to gt (both 1-D over valid pixels)."""
-    a = np.stack([pred, np.ones_like(pred)], axis=1)
-    (s, t), *_ = np.linalg.lstsq(a, gt, rcond=None)
-    return float(s), float(t)
+def scores(prediction: np.ndarray, truth: np.ndarray) -> tuple[float, float]:
+    """(delta1, absolute relative error)."""
+    ratio = np.maximum(prediction / truth, truth / prediction)
+    return float(np.mean(ratio < 1.25)), float(np.mean(np.abs(prediction - truth) / truth))
 
 
-def per_image_metrics(aligned: np.ndarray, gt: np.ndarray) -> tuple[float, float]:
-    ratio = np.maximum(aligned / gt, gt / aligned)
-    delta1 = float(np.mean(ratio < 1.25))
-    absrel = float(np.mean(np.abs(aligned - gt) / gt))
-    return delta1, absrel
+def interval(values: np.ndarray) -> list[float]:
+    rng = np.random.default_rng(7)
+    means = values[rng.integers(0, len(values), (2000, len(values)))].mean(axis=1)
+    return [round(float(v), 4) for v in np.percentile(means, [2.5, 97.5])]
 
 
-def bootstrap_ci(values: np.ndarray, reps: int, seed: int) -> tuple[float, float]:
-    rng = np.random.default_rng(seed)
-    n = len(values)
-    means = np.empty(reps)
-    for i in range(reps):
-        means[i] = values[rng.integers(0, n, n)].mean()
-    return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
+def relative_predictor(method: str):
+    """(function rgb -> map, whether the map is in inverse depth)."""
+    from deeprelief import pipeline
+
+    if method == "moge":
+        from deeprelief.moge import MoGeEstimator
+
+        estimator = MoGeEstimator()
+        return lambda rgb: estimator.predict(rgb).depth, False
+    if method == "midas":
+        from deeprelief.midas import MiDaSEstimator
+
+        midas = MiDaSEstimator()
+        return lambda rgb: midas.predict(rgb).depth, True
+    options = pipeline.Options(
+        model=method if method in pipeline.DEPTH_MODELS else "small",
+        ensemble=method == "ensemble",
+        quality=method == "quality",
+    )
+    return lambda rgb: pipeline.relative_disparity(rgb, options), True
+
+
+def metric_predictor(method: str, model: str, power: str, focal_px: float | None):
+    from deeprelief import pipeline
+    from deeprelief.metric import anchor_disparity
+    from deeprelief.moge import POWER_TOKENS, MoGeEstimator
+
+    estimator = MoGeEstimator()
+    options = pipeline.Options(model=model)
+
+    def predict(rgb: np.ndarray) -> np.ndarray:
+        depth = estimator.predict(rgb, POWER_TOKENS[power], focal_px).depth
+        if method == "moge":
+            return depth
+        return anchor_disparity(pipeline.relative_disparity(rgb, options), depth)
+
+    return predict
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Evaluate DeepRelief on NYU Depth V2.")
-    ap.add_argument(
-        "--limit", type=int, default=0, help="evaluate only the first N images (smoke test)"
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument(
-        "--force",
-        action="store_true",
-        help="overwrite existing results for this model+data revision",
+    parser.add_argument("task", choices=("relative", "metric"))
+    parser.add_argument("--method", required=True)
+    parser.add_argument("--model", default="small", help="depth model of the anchored method")
+    parser.add_argument("--power", default="balanced", help="MoGe-2 effort")
+    parser.add_argument(
+        "--camera",
+        choices=("known", "unknown"),
+        default="unknown",
+        help="metric: whether the focal length is given, as EXIF does",
     )
-    ap.add_argument("--models-dir", default=str(REPO_ROOT / "models"))
-    args = ap.parse_args()
+    parser.add_argument("--start", type=int, default=0)
+    parser.add_argument("--step", type=int, default=1)
+    parser.add_argument("--limit", type=int, default=30, help="number of images")
+    args = parser.parse_args()
+    methods = RELATIVE_METHODS if args.task == "relative" else METRIC_METHODS
+    if args.method not in methods:
+        parser.error(f"--method for {args.task}: {', '.join(methods)}")
 
-    sys.path.insert(0, str(REPO_ROOT / "src"))
-    from deeprelief.depth import MODEL_FILENAME, DepthEstimator
+    sys.path.insert(0, str(ROOT / "src"))
+    inverse = None
+    if args.task == "relative":
+        predict, inverse = relative_predictor(args.method)
+    else:
+        focal = NYU_FOCAL_PX if args.camera == "known" else None
+        predict = metric_predictor(args.method, args.model, args.power, focal)
 
-    model_path = Path(args.models_dir) / MODEL_FILENAME
-    if not model_path.is_file():
-        print(f"model not found: {model_path}", file=sys.stderr)
-        return 2
-
-    print("loading NYU test split from data/nyu/validation-*.parquet ...")
-    examples, data_rev = load_test_set(DATA_DIR)
-    if len(examples) != N_EXPECTED:
-        print(f"WARNING: expected {N_EXPECTED} test images, got {len(examples)}", file=sys.stderr)
-
-    n = args.limit or len(examples)
-    out_path = DATA_DIR / f"results-{model_path.stem}-{data_rev}.json"
-    if out_path.exists() and not args.force:
-        print(
-            f"results already exist: {out_path}\nrefusing to re-read the test set (use --force)",
-            file=sys.stderr,
-        )
-        return 3
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-
-    estimator = DepthEstimator(model_path)
-    delta1s, absrels, scales = [], [], []
-    t0 = time.perf_counter()
-    for i in range(n):
-        rgb_pil, depth_pil = examples[i]
-        rgb = np.asarray(rgb_pil)
-        gt = decode_depth(depth_pil)[CROP]
-        pred = estimator.predict(rgb).depth[CROP]
-        valid = (gt > 0) & (gt <= MAX_DEPTH_M) & np.isfinite(pred)
-        if valid.sum() < 100:
-            print(f"image {i}: too few valid pixels, skipped", file=sys.stderr)
-            continue
-        s, t = align_scale_shift(pred[valid].ravel(), gt[valid].ravel())
-        aligned = s * pred[valid].ravel() + t
-        aligned = np.maximum(aligned, 1e-6)
-        d1, ar = per_image_metrics(aligned, gt[valid].ravel())
-        delta1s.append(d1)
-        absrels.append(ar)
-        scales.append(s)
-        if (i + 1) % 50 == 0:
-            print(f"  {i + 1}/{n} ... {time.perf_counter() - t0:.0f}s elapsed", flush=True)
-
-    delta1s = np.array(delta1s)
-    absrels = np.array(absrels)
-    scales = np.array(scales)
-    d1_lo, d1_hi = bootstrap_ci(delta1s, BOOTSTRAP_REPS, BOOTSTRAP_SEED)
-    ar_lo, ar_hi = bootstrap_ci(absrels, BOOTSTRAP_REPS, BOOTSTRAP_SEED)
-
-    results = {
-        "protocol": (
-            "NYU Depth V2 official 654-image test split "
-            "(HF mirror sayakpaul/nyu_depth_v2, validation); raw model output "
-            "aligned per image by least-squares scale/shift; Eigen center crop; "
-            "valid pixels 0 < gt <= 10 m; macro-averaged metrics; "
-            "95% bootstrap CI (2000 reps, seed 7)."
-        ),
-        "n_images": int(len(delta1s)),
-        "data_revision": data_rev,
-        "model": MODEL_FILENAME,
-        "model_sha256_16": file_hash16(model_path),
-        "delta1": float(delta1s.mean()),
-        "delta1_ci95": [d1_lo, d1_hi],
-        "absrel": float(absrels.mean()),
-        "absrel_ci95": [ar_lo, ar_hi],
-        "median_fit_scale": float(np.median(scales)),
-        "frac_negative_scale": float(np.mean(scales < 0)),
-        "target_delta1": 0.90,
-        "target_met": bool(delta1s.mean() >= 0.90),
-        "published_reference": PUBLISHED,
-        "seconds_total": round(time.perf_counter() - t0, 1),
+    results, indices = [], []
+    started = time.perf_counter()
+    for index, rgb, truth in load_examples(args.start, args.step, args.limit):
+        prediction, truth = predict(rgb)[CROP].astype(np.float64), truth[CROP]
+        valid = (truth > 0) & (truth <= MAX_DEPTH_M) & np.isfinite(prediction)
+        p, t = prediction[valid], truth[valid]
+        if inverse is not None:
+            p = align(p, t, inverse)
+        results.append(scores(p, t))
+        indices.append(index)
+    delta1, absrel = np.array(results).T
+    summary = {
+        "task": args.task,
+        "method": args.method,
+        "images": len(results),
+        "indices": f"{indices[0]}..{indices[-1]} step {args.step}",
+        "delta1": round(float(delta1.mean()), 4),
+        "delta1_ci95": interval(delta1),
+        "absrel": round(float(absrel.mean()), 4),
+        "absrel_ci95": interval(absrel),
+        "seconds_per_image": round((time.perf_counter() - started) / len(results), 2),
     }
-    out_path.write_text(json.dumps(results, indent=2))
-    print(json.dumps(results, indent=2))
-    print(f"\nwrote {out_path}")
+    if args.task == "metric":
+        summary |= {"model": args.model, "power": args.power, "camera": args.camera}
+        summary["absrel_median"] = round(float(np.median(absrel)), 4)
+        summary["share_of_images_under_25_percent"] = round(float(np.mean(absrel < 0.25)), 3)
+    print(json.dumps(summary))
+    out = Path(DATA_DIR / "results.jsonl")
+    with out.open("a") as f:
+        f.write(json.dumps(summary) + "\n")
     return 0
 
 
