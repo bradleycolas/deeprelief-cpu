@@ -1,162 +1,185 @@
 <p align="center">
-  <img src="assets/deeprelief-logo.svg" alt="DeepRelief" width="420">
+  <img src="assets/deeprelief-logo.jpg" alt="DeepRelief" width="420">
 </p>
 
 # DeepRelief CPU
 
 **One image, meters, a 3D model. Entirely local.**
 
-DeepRelief CPU is a 3D vision architecture that turns a single image
-into a depth map, distances in meters, and a 3D model, with no cloud,
-no GPU, and no LiDAR. Everything runs on the processor of an ordinary
-computer, including machines with limited resources.
+DeepRelief CPU turns a single image into a depth map, estimated
+distances in meters, and a 3D model. No cloud, no GPU, no LiDAR:
+everything runs on the processor of an ordinary computer.
 
 This is the CPU edition. A GPU edition, with a more advanced
-architecture and higher precision, will live in its own repository.
+architecture, will live in its own repository.
 
 Français : [docs/description.md](docs/description.md) ·
 English: [docs/description-en.md](docs/description-en.md)
 
 ## What it does
 
-- **Depth map.** A black-and-white depth map with reinforced local
-  contrast, and a color heat map of depth where each color is a
-  distance, with its legend.
-- **Distances in meters.** MoGe-2, made usable on CPU (see below),
-  estimates metric distances and the camera field of view from the
-  image alone. These are estimates, typically within ±10-25%, not
-  tape-measure values.
-- **3D model.** The depth map is back-projected into a colored point
-  cloud and a discontinuity-aware relief mesh (quads crossing a depth
-  edge are dropped, so foreground/background "webs" never appear),
-  exported as standard `.ply` and `.glb` files, with an interactive
-  Three.js viewer in a local web page.
-- **Effects.** Portrait blur, depth fog, tilt-shift, and a parallax
-  GIF, all driven by the estimated depth, in pure numpy/PIL.
+| Output | You get |
+|---|---|
+| **Depth map** | A black-and-white map with reinforced local contrast |
+| **Depth map in color** | The same, plus a color heat map of depth |
+| **Distances in meters** | A heat map graduated in meters, a ruler between two points, and `.ply` / `.glb` files in estimated true proportions |
+
+An interactive 3D view and depth-driven effects (portrait blur, fog,
+parallax GIF, plus tilt-shift) are available with every output.
+
+Distances are **estimates**, never tape-measure values. See
+[Accuracy](#accuracy).
 
 ## Install
 
+Requires Python 3.12 to 3.14.
+
 ```bash
 # macOS
-python3 MacConfig.py
+python3 MacConfig.py --with distance
 # Windows
-py WindowsConfig.py
+py WindowsConfig.py --with distance
 ```
 
-The config scripts use the standard library only: they create `.venv`,
-install the pinned dependencies, download and SHA-256-verify the
-official checkpoint, export the ONNX model, and print the next
-command. Re-running is safe: finished steps are skipped. Model
-weights are never committed to this repository; they live in
-`models/` and are downloaded from the official source.
+The script creates `.venv`, installs the pinned dependencies, then
+downloads each model from its official source, verifies its SHA-256
+and converts it to ONNX. Running it again is safe: finished steps are
+skipped.
 
-Requires Python 3.10+. No internet after install.
+Distances need a model whose license forbids commercial use: the
+script shows it and asks first. Without `--with distance`, only models
+that allow any use are installed.
+
+Models can also be added later:
+
+```bash
+python main.py --models               # models, licenses, what is installed
+python main.py --install distance     # what distances need
+python main.py --install quality      # what object refinement needs
+```
+
+Allow about 2 GB of disk space. Once the models are installed, no
+internet connection is needed.
 
 ## Use
 
 ```bash
-python main.py              # local web UI -> http://127.0.0.1:8765
-python main.py photo.jpg    # CLI: writes photo.ply, photo.glb, preview PNG
+python main.py                        # web interface on http://127.0.0.1:8765
+python main.py photo.jpg              # black-and-white depth map
+python main.py photo.jpg --color      # adds the color heat map
+python main.py photo.jpg --distance   # adds meters and the 3D files
+python main.py photo.jpg --measure 368,967 1025,890   # between two pixels
 ```
 
-CLI options (with a photo):
+On Windows, replace `python` with `py`.
 
-```bash
-python main.py photo.jpg --ensemble   # DA-V2 + MiDaS ensemble (better depth)
-python main.py photo.jpg --tta        # test-time augmentation (flip averaging)
-python main.py photo.jpg --quality    # full quality chain (slow, sharpest)
-python main.py photo.jpg --portrait   # also write photo_portrait.png
-python main.py photo.jpg --fog        # also write photo_fog.png
-python main.py photo.jpg --parallax   # also write photo_3d.gif
-python main.py photo.jpg --color      # also write the color depth map
-```
+| Option | Effect |
+|---|---|
+| `--model small\|base\|large` | Depth network. Small is the default |
+| `--power fast\|balanced\|precise` | Effort spent on distances |
+| `--quality` | Object-aware refinement, slower |
+| `--tta`, `--ensemble` | Mirror averaging, fusion with MiDaS |
+| `--portrait`, `--fog`, `--tilt-shift`, `--parallax` | Effects |
+| `-o folder` | Where to write the results |
+
+Images straight from a phone or camera work best for distances: their
+EXIF data gives the focal length, which makes the estimate more
+accurate. Screenshots and images sent through messaging applications
+usually lose it.
 
 ## How it works
 
-DeepRelief trains no model. The networks (Depth Anything V2, MoGe-2,
-MiDaS, MobileSAM, TEED) are bricks published by their respective
-teams. Our work is the system built around them:
+DeepRelief trains no model. Published networks do the seeing; this
+project is the system that makes them work together on a CPU.
 
-- **Tiled ONNX inference on CPU**, with scale reconciliation between
-  tiles, so models designed for GPU run on an ordinary laptop.
-  Measured peaks on a small 2-core virtual machine: 0.6 GB of RAM
-  and ~9 s per photo in standard mode; 1.4 GB and ~46 s in quality
-  mode. A real laptop is faster.
-- **A measured ensemble.** Depth Anything V2 and MiDaS, aligned by
-  least squares and fused by per-pixel median: +1.5 δ1 points on our
-  protocol (0.802 to 0.817, 40 images).
-- **An original quality chain.** Region consolidation by planes
-  fitted on MobileSAM masks, a TEED edge barrier, and an
-  image-guided filter, tuned by A/B comparisons. A stronger setting
-  was rejected because it leaked photo texture into the depth.
-- **MoGe-2 made usable on CPU.** Its raw output is unusable without
-  the official post-processing, which we reimplemented cleanly with
-  numpy and scipy only (focal length and shift recovery by
-  optimization). That is what provides distances in meters and an
-  estimated field of view. Verified on real photos: in a classroom,
-  the student in the center is estimated at 1.95 m and the screen at
-  11.24 m.
-- **Model adapters.** Plugging in another model family takes a small
-  adapter (a function that receives the image and returns depth),
-  demonstrated with MiDaS, then MoGe-2. Inside the Depth Anything V2
-  family, changing size (Small, Base, Large) needs no code change.
+1. **Relative depth.** Depth Anything V2 runs on overlapping tiles
+   whose scale and offset are reconciled, for more detail than a
+   single pass.
+2. **Metric scale.** MoGe-2 estimates meters and the field of view.
+   Its post-processing is reimplemented with numpy and scipy, and uses
+   the EXIF focal length when there is one. It runs in a separate
+   process, so the two networks never share memory.
+3. **Anchoring.** The detailed relative map is tied to the metric one
+   with `1 / Z = a * disparity + b`, the standard relation of the
+   field, through a fit that resists outliers.
+4. **Geometry.** Back-projection with the camera model. Surfaces that
+   cross a depth edge are removed, so the foreground is never glued to
+   the background.
+5. **Optional refinement.** MobileSAM regions and TEED contours guide
+   the smoothing, object by object.
 
-The full contribution statement, including what we do not claim, is
-in [docs/contribution.md](docs/contribution.md) (French). The model
-choice rationale is in [docs/research.md](docs/research.md).
+What is ours and what is not: [docs/contribution.md](docs/contribution.md)
+(French). Why these models: [docs/research.md](docs/research.md).
 
-## Measured numbers, honestly
+## Accuracy
 
-Our first grading protocol systematically undervalued models that
-speak in inverse-depth format: we first published δ1 = 0.845 on NYU
-Depth V2, when the bias came from our conversion, not from the
-model. After correcting with the domain's standard method (each
-model converted according to its format, as in the official
-publications, identical protocol for all, 30 NYU images):
+Measured on 57 indoor images of NYU Depth V2 that were not used for any
+setting. Method, intervals and results that are not in our favor:
+[docs/evaluation.md](docs/evaluation.md).
 
-| Model | δ1 | AbsRel |
+**Distances, exactly as displayed, compared with a depth sensor:**
+
+| Focal length | Mean error | Images under 25% error |
 |---|---|---|
-| Depth Anything V2 Small | 0.959 | 0.055 |
-| Depth Anything V2 Base | 0.963 | 0.052 |
-| Depth Anything V2 Large | 0.963 | 0.049 |
-| MoGe-2 ViT-S | 0.932 | 0.073 |
+| Known, as with EXIF | 11% | 98% |
+| Estimated from the image | 13% | 91% |
 
-The gap between the two protocols is documented instead of hidden.
-The evaluation harness is `tools/eval.py`.
+Outdoor accuracy has not been measured on a data set. Expect larger
+errors, and do not trust distances beyond a few dozen meters.
 
-Field check: on a real photo of a van, DeepRelief estimated the rear
-wheel at 3.82 m; an iPhone Measure app read 3.23 m on site. That is
-+18%, inside the ±10-25% band we announce. Neither number is
-absolute truth, and we say so.
+**Shape of the depth map**, after the standard scale and shift alignment:
+δ1 = 0.945 with Small, 0.950 with Base.
+
+**Time and memory** on a Mac with 12 cores and 16 GB of memory:
+
+| Command | Time | Peak memory |
+|---|---|---|
+| Depth map | 1 s | 0.7 GB |
+| `--distance` | 3 s | 1.0 GB |
+| `--quality` | 6 s | 1.6 GB |
 
 ## Limits
 
-- No model training, and no new formula for meters: the conversion
-  used is the domain's standard method.
-- Distances are estimates (±10-25%), never a substitute for a
-  measuring instrument where precision matters.
-- The complete output modes (depth map only; map + color; full pack
-  with meter-graduated map and true-proportion 3D files) are
-  designed and decided; the integration of the distances mode into
-  the app is still in progress. The MoGe-2 module itself is built
-  and verified.
-- Tested on a small Linux virtual machine. Real Mac and Windows
-  runs use the provided installers but have not been measured by us
-  on physical hardware yet.
+- One image never contains the true scale. The model infers it from
+  what it recognizes, and can be wrong on unusual scenes, miniatures,
+  mirrors, glass, or pictures of pictures.
+- The 3D model is a relief seen from the camera: hidden sides stay
+  empty.
+- Do not rely on the distances where safety or money depends on them.
+- Measured on macOS (Apple Silicon). The Windows installer exists but
+  has not been tested on a physical machine. Depth Anything V2 Large
+  is supported but has not been re-measured with this version.
 
 ## Licenses
 
-The code in this repository is MIT (see [LICENSE](LICENSE)). Model
-weights are not redistributed; each user downloads them from the
-official source, under that model's license:
+The code and architecture of DeepRelief are open source under the MIT
+license (see [LICENSE](LICENSE)). The terms that apply to **your use**
+depend on the models you choose to run, since each one keeps its own
+license. Weights are never redistributed here.
 
-- Depth Anything V2 Small: Apache-2.0. Base and Large: CC-BY-NC-4.0
-  (non-commercial).
-- MoGe-2: MIT. MiDaS: MIT. MobileSAM: Apache-2.0. TEED: MIT.
+| Model | Used for | License | Commercial use |
+|---|---|---|---|
+| Depth Anything V2 Small | Depth, default | Apache-2.0 | Yes |
+| Depth Anything V2 Base, Large | Depth, more detail | CC-BY-NC-4.0 | No |
+| MoGe-2 ViT-S | Distances | CC-BY-NC-SA-4.0 | No |
+| MobileSAM | Object refinement | Apache-2.0 | Yes |
+| TEED | Object refinement | MIT | Yes |
+| MiDaS | Optional fusion | MIT | Yes |
+
+With the default installation and without distances, every model
+allows commercial use. Licenses can change: the official model page
+prevails.
 
 ## Privacy
 
-Everything runs on your computer. Weights are downloaded once from
-the official source and verified; inference, meshing, and the web UI
-never touch the network (three.js is vendored in `web/vendor/`). No
-telemetry.
+Images never leave the computer. The web interface only answers the
+machine it runs on, three.js is bundled, and there is no telemetry.
+The network is used only to install dependencies and models.
+
+## Development
+
+```bash
+.venv/bin/python -m pip install -e ".[dev]"
+.venv/bin/python -m pytest
+.venv/bin/python -m ruff check .
+```

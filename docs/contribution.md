@@ -1,84 +1,57 @@
 # Notre contribution
 
 DeepRelief n'entraîne aucun modèle. Les réseaux utilisés (Depth Anything
-V2, MoGe-2, MiDaS, MobileSAM, TEED) sont des briques publiées par leurs
-équipes respectives. Notre travail est le système construit autour
-d'elles, et chaque couche revendiquée ci-dessous est appuyée par une
-mesure ou un test reproductible dans ce dépôt.
+V2, MoGe-2, MiDaS, MobileSAM, TEED) sont publiés par leurs équipes
+respectives. Notre travail est le système construit autour d'eux.
 
 ## Ce qui est construit et vérifié
 
-1. **Une architecture 100 % locale sur CPU.** Inférence ONNX tuilée
-   avec réconciliation d'échelle entre tuiles, qui fait tourner sur un
-   portable ordinaire des modèles pensés pour GPU. Pics mesurés sur
-   une petite machine virtuelle 2 cœurs : 0,6 Go de RAM et ~9 s par
-   photo en mode standard ; 1,4 Go et ~46 s en mode qualité.
+1. **Une chaîne complète sur processeur, sans connexion.** Une seule
+   analyse alimente toutes les sorties : cartes, distances, modèle 3D et
+   effets concordent toujours. Chaque réseau est converti en ONNX et la
+   conversion est comparée à l'original avant d'être acceptée.
 
-2. **Une fusion d'ensemble mesurée.** Depth Anything V2 et MiDaS,
-   alignés par moindres carrés et fusionnés par médiane pixel à
-   pixel : +1,5 point de δ1 sur notre protocole (0,802 contre 0,817,
-   40 images).
+2. **Une inférence tuilée.** L'image est traitée par tuiles qui se
+   chevauchent ; leur échelle et leur décalage sont réconciliés pour
+   gagner en détail sans raccord visible.
 
-3. **Une chaîne qualité originale.** Consolidation des régions par
-   plans ajustés sur les masques de MobileSAM, barrière de contours
-   TEED, filtre guidé par l'image. Les réglages ont été choisis par
-   comparaisons A/B ; un réglage plus fort a été rejeté parce qu'il
-   laissait fuir la texture de la photo dans la profondeur.
+3. **Des distances en mètres sur une carte détaillée.** MoGe-2 donne
+   l'échelle, Depth Anything V2 donne le détail. Les deux sont reliés
+   par un ajustement qui résiste aux valeurs aberrantes. La distance
+   focale est lue dans les données EXIF de l'image quand elle existe,
+   estimée sinon.
 
-4. **MoGe-2 rendu utilisable sur CPU.** Sa sortie brute est
-   inexploitable sans le post-traitement officiel. Nous l'avons
-   réimplémenté proprement avec numpy et scipy seulement
-   (récupération de la focale et du décalage par optimisation), ce
-   qui fournit des distances en mètres et un angle de vue estimé.
-   Vérifié sur photos réelles : dans une salle de cours, l'étudiant
-   au centre est estimé à 1,95 m et l'écran à 11,24 m.
+4. **MoGe-2 avec numpy et scipy seulement.** Son post-traitement
+   officiel (récupération de la focale et du décalage) est réimplémenté
+   sans PyTorch. Il s'exécute dans un processus séparé pour limiter la
+   mémoire utilisée.
 
-5. **Une conversion 3D soignée.** Ciel traité comme l'infini,
-   sur-échantillonnage bilatéral joint guidé par la photo, exports
-   PLY et GLB. Un bug réel de désynchronisation des couleurs dans
-   l'export GLB a été trouvé et corrigé pendant le développement.
+5. **Une conversion 3D soignée.** Le ciel est écarté, les surfaces qui
+   traversent un bord de profondeur sont retirées, et les fichiers PLY et
+   GLB sont orientés selon la convention glTF.
 
-6. **Des rendus et effets en pur numpy/PIL** (aucune dépendance
-   lourde) : carte de profondeur noir et blanc à contraste renforcé,
-   variante relief ombré, carte couleur spectrale, flou portrait,
-   brouillard de profondeur, GIF de parallaxe.
+6. **Un affinage par objet, optionnel.** Régions de MobileSAM, contours
+   de TEED et filtre guidé par l'image. Son apport est visuel : contours
+   plus nets, surfaces plus régulières. Nos mesures ne montrent pas de
+   gain de précision, et nous le disons.
 
-7. **Des adaptateurs de modèles prouvés.** Brancher une autre
-   famille de modèles se fait par un petit adaptateur (une fonction
-   qui reçoit la photo et rend la profondeur), démontré avec MiDaS
-   puis avec MoGe-2. À l'intérieur de la famille Depth Anything V2,
-   changer de taille (Small, Base, Large) ne demande aucun code.
+7. **Des rendus et effets sans dépendance lourde.** Carte à contraste
+   local, carte de chaleur graduée en mètres, flou de portrait,
+   brouillard, miniature et parallaxe, en numpy, scipy et PIL.
 
-8. **Une mesure honnête, y compris contre nous.** Notre premier
-   protocole de notation sous-évaluait systématiquement les modèles
-   qui parlent en format inverse : nous avons publié 0,845 de δ1
-   alors que le biais venait de notre conversion, pas du modèle.
-   Après correction avec la méthode standard du domaine (chaque
-   modèle converti selon son format, comme dans les publications
-   officielles, protocole identique pour tous, 30 images NYU) :
-   Small 0,959, Base 0,963, Large 0,963, MoGe-2 0,932. L'écart est
-   documenté au lieu d'être caché.
+8. **Un catalogue de modèles avec leurs licences.** Chaque poids est
+   épinglé à une version précise, vérifié par SHA-256 et téléchargé depuis
+   sa source officielle. Une licence non commerciale est affichée et
+   demande un accord explicite avant l'installation.
 
-## Ce qui est conçu et décidé, pas encore intégré
-
-- Le catalogue complet de modèles au choix de l'utilisateur, avec la
-  licence de chaque modèle affichée avant son téléchargement (aucun
-  poids n'est redistribué ; chacun télécharge depuis la source
-  officielle). Licences en jeu : Depth Anything V2 Small Apache-2.0,
-  Base et Large CC-BY-NC, MoGe-2 MIT.
-- Les trois modes de sortie : carte seule ; carte + couleur ;
-  pack complet avec distances (carte graduée en mètres, règle
-  cliquable dans la vue 3D, proportions 3D vraies). Les fichiers 3D
-  (PLY/GLB) sont réservés au mode distances, seul mode dont les
-  proportions sont justes.
-- MoGe en mode léger comme donneur d'échelle pour la carte
-  détaillée : validé par mesure (à 1200 tokens, ~3 s, échelle et
-  angle de vue stables), l'intégration reste à faire.
+9. **Une évaluation reproductible.** Les chiffres publiés viennent de
+   `tools/eval.py`. Protocole et résultats, y compris ceux qui ne sont pas
+   en notre faveur : [evaluation.md](evaluation.md).
 
 ## Ce que nous ne revendiquons pas
 
 - Aucun entraînement de modèle.
-- Aucune formule nouvelle pour obtenir des mètres : la conversion
-  utilisée est la méthode standard du domaine.
-- Aucune précision de ruban à mesurer : les distances des modèles
-  sont des estimations, typiquement à ±10-25 %.
+- Aucune formule nouvelle pour obtenir des mètres : la relation entre
+  disparité et distance est la méthode standard du domaine.
+- Aucune précision de ruban à mesurer : les distances sont des
+  estimations.

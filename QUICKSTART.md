@@ -1,45 +1,50 @@
-# DeepRelief CPU — QUICKSTART
+# DeepRelief CPU: quick start
 
-Five minutes from zero to your first 3D photo. Everything stays on your machine.
+## 1. Install, once
 
-## 1. Install (once)
+Requires Python 3.12 to 3.14.
 
 ```bash
 # macOS
-python3 MacConfig.py
-
+python3 MacConfig.py --with distance
 # Windows
-py WindowsConfig.py
+py WindowsConfig.py --with distance
 ```
 
-This creates `.venv`, installs the pinned dependencies, downloads and verifies
-the official model weights (SHA-256), and exports the ONNX model. It takes a few
-minutes the first time; re-running skips what is already done.
+Distances in meters need a model whose license forbids commercial use:
+the script asks first. Leave out `--with distance` for depth maps only.
 
-Requires Python 3.10+. No internet after install.
-
-## 2. Open the web UI
+## 2. Open the interface
 
 ```bash
-python main.py
+python3 main.py
 ```
 
-Your browser opens at http://127.0.0.1:8765. Drop in a photo, drag to rotate,
-scroll to zoom, download the `.ply` / `.glb`.
+On Windows: `py main.py`. The page opens at http://127.0.0.1:8765.
+
+1. Choose an image, or drop it on the page.
+2. Pick what you need: a depth map, a color map, or distances.
+3. Press **Process image**.
+4. With distances, click two points on the image to measure between
+   them. The 3D files can be downloaded on the left.
 
 ## 3. Or use the command line
 
 ```bash
-python main.py photo.jpg
-# writes: photo.ply, photo.glb, photo-preview.png
+python3 main.py photo.jpg --distance
 ```
+
+This writes, next to the image: `photo_depth.png`,
+`photo_depthcolor.png`, `photo.ply`, `photo.glb` and
+`photo-preview.png`. All options: `python3 main.py --help`.
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| `Python 3.10+ required` | Install from python.org, re-run the config |
-| `No internet connection` | Connect, re-run; the script resumes where it stopped |
+| `Python 3.12 to 3.14 required` | Install one from python.org, then run the script again |
+| `Could not reach pypi.org` | Connect to the internet and run it again; finished steps are skipped |
 | SSL error on macOS | Run `/Applications/Python 3.x/Install Certificates.command` |
 | `DLL load failed` on Windows | Install the [VC++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) |
-| `DeepRelief is not installed yet` | Run `MacConfig.py` / `WindowsConfig.py` first |
+| `DeepRelief is not installed yet` | Run `MacConfig.py` or `WindowsConfig.py` first |
+| `Model not found` | Run the `--install` command shown in the message |
