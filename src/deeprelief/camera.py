@@ -3,8 +3,9 @@
 A depth map becomes a 3D point cloud only through a pinhole camera model.
 This module resolves intrinsics in order of trust:
 
-1. EXIF focal length + sensor geometry, when the file actually contains both;
-2. a documented field-of-view heuristic, clearly labeled as such.
+1. EXIF focal length (sensor geometry, else the 35mm equivalent);
+2. the field of view estimated by the metric model, in distance mode;
+3. a documented field-of-view heuristic, clearly labeled as such.
 
 Relative depth has no metric scale, so the heuristic only affects the *shape* of
 the reconstruction (perspective strength), never a claimed real-world size.
@@ -21,6 +22,11 @@ _TAG_FOCAL_LENGTH = 37386
 _TAG_FOCAL_PLANE_X_RES = 41486
 _TAG_FOCAL_PLANE_UNIT = 41488
 _TAG_PIXEL_X_DIM = 40962
+_TAG_FOCAL_35MM = 41989
+_TAG_ORIENTATION = 274
+
+# Diagonal of the 36x24 mm frame that 35mm-equivalent focal lengths refer to.
+_FULL_FRAME_DIAGONAL_MM = math.hypot(36.0, 24.0)
 
 # FocalPlaneResolutionUnit -> millimeters.
 _UNIT_TO_MM = {2: 25.4, 3: 10.0, 4: 1.0, 5: 0.001}
@@ -72,34 +78,43 @@ def _to_float(value: object) -> float | None:
 def intrinsics_from_exif(image_path: str | Path) -> CameraIntrinsics | None:
     """Intrinsics from EXIF tags, or None when the tags are absent or unusable.
 
-    Requires both the focal length and a recoverable sensor width
-    (FocalPlaneXResolution + resolution unit). Most phone JPEGs carry the focal
-    length but not the sensor geometry; in that case this honestly returns None
-    instead of guessing, and the caller falls back to :func:`default_intrinsics`.
+    Tried in order: focal length with the sensor resolution (dedicated
+    cameras), then the 35mm-equivalent focal length (most phones), converted
+    through the image diagonal. Width and height refer to the upright image,
+    after the EXIF orientation is applied. A cropped file keeps the EXIF of
+    the full frame, which no reader can detect.
     """
     from PIL import Image
     from PIL.ExifTags import IFD
 
     try:
         with Image.open(image_path) as img:
-            width, height = img.size
+            stored_width, stored_height = img.size
             exif = img.getexif()
             ifd = exif.get_ifd(IFD.Exif) if exif else {}
-        focal_mm = _to_float(ifd.get(_TAG_FOCAL_LENGTH))
-        fp_xres = _to_float(ifd.get(_TAG_FOCAL_PLANE_X_RES))
-        fp_unit = ifd.get(_TAG_FOCAL_PLANE_UNIT, 2)
-        sensor_px = _to_float(ifd.get(_TAG_PIXEL_X_DIM)) or float(width)
-        if focal_mm is None or fp_xres is None or fp_xres == 0:
-            return None
-        try:
-            unit_mm = _UNIT_TO_MM[int(fp_unit)]
-        except (KeyError, TypeError, ValueError):
-            return None
-        sensor_width_mm = sensor_px / fp_xres * unit_mm
-        if sensor_width_mm <= 0:
-            return None
-        fx = focal_mm / sensor_width_mm * width
-        return CameraIntrinsics(fx=fx, fy=fx, cx=width / 2.0, cy=height / 2.0, source="exif")
+            rotated = exif.get(_TAG_ORIENTATION, 1) in (5, 6, 7, 8)
     except Exception:
         # Best effort by contract: any unreadable file degrades to the heuristic.
         return None
+    fx = _focal_from_sensor(ifd, stored_width)
+    source = "exif"
+    if fx is None:
+        focal_35mm = _to_float(ifd.get(_TAG_FOCAL_35MM))
+        if not focal_35mm or focal_35mm <= 0:
+            return None
+        fx = focal_35mm / _FULL_FRAME_DIAGONAL_MM * math.hypot(stored_width, stored_height)
+        source = "exif-35mm"
+    width, height = (stored_height, stored_width) if rotated else (stored_width, stored_height)
+    return CameraIntrinsics(fx=fx, fy=fx, cx=width / 2.0, cy=height / 2.0, source=source)
+
+
+def _focal_from_sensor(ifd: dict, width: int) -> float | None:
+    """Focal length in pixels from the focal length and the sensor resolution."""
+    focal_mm = _to_float(ifd.get(_TAG_FOCAL_LENGTH))
+    resolution = _to_float(ifd.get(_TAG_FOCAL_PLANE_X_RES))
+    unit_mm = _UNIT_TO_MM.get(ifd.get(_TAG_FOCAL_PLANE_UNIT, 2))
+    sensor_px = _to_float(ifd.get(_TAG_PIXEL_X_DIM)) or float(width)
+    if not focal_mm or not resolution or unit_mm is None:
+        return None
+    sensor_width_mm = sensor_px / resolution * unit_mm
+    return focal_mm / sensor_width_mm * width if sensor_width_mm > 0 else None
